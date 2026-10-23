@@ -1,0 +1,37 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Environment variables
+.env
+.env.local
+
+# Databases and local storage
+*.sqlite3
+*.db
+/data/*.db
+/data/snapshots/*
+!/data/snapshots/.gitkeep
+
+# Logs
+logs/
+*.log
+
+# Frontend dependencies and builds
+node_modules/
+dist/
+build/
+.next/
+
+# IDE / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
