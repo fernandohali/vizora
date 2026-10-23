@@ -1,6 +1,6 @@
 import React from 'react';
 import { AccessEvent } from '../types';
-import { ArrowUpRight, ArrowDownLeft, Camera, Image as ImageIcon } from 'lucide-react';
+import { ArrowUpRight, ArrowDownLeft, Image as ImageIcon } from 'lucide-react';
 
 interface RecentEventsTableProps {
   events: AccessEvent[];

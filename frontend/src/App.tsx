@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
 import { ArrowDownLeft, ArrowUpRight, Users, Video, RefreshCw } from 'lucide-react';
 import { Header } from './components/Header';

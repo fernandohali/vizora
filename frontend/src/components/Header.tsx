@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldCheck, Activity, Video } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 
 interface HeaderProps {
   isConnected: boolean;

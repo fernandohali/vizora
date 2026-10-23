@@ -1,5 +1,5 @@
 import React from 'react';
-import { Video, Radio, AlertCircle } from 'lucide-react';
+import { Radio } from 'lucide-react';
 import { Camera } from '../types';
 
 interface CameraFeedCardProps {

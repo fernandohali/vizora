@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # 1. Banco de Dados Relacional
   postgres:
@@ -73,7 +71,7 @@ services:
       - backend
       - mediamtx
 
-  # 5. Dashboard Web React + Vite
+  # 5. Dashboard Web React + Vite (Servido via Nginx na porta 80 do container)
   frontend:
     build:
       context: ./frontend
@@ -81,7 +79,7 @@ services:
     container_name: ueflux_frontend
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "3000:80"
     depends_on:
       - backend
 
