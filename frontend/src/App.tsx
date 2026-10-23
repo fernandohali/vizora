@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
-  Activity, ArrowDownLeft, ArrowUpRight, Camera, Check, ChevronDown,
+  Activity, ArrowDownLeft, ArrowUpRight, Camera, ChevronDown,
   Clock3, Download, Radio, RefreshCw, ShieldCheck,
   Signal, Users, Video, Wifi, WifiOff,
 } from 'lucide-react';
@@ -143,17 +143,13 @@ function App() {
           <a className="nav-item" href="#cameras"><Video size={18} /><span>Câmeras</span><span className="nav-count">{stats.onlineCameras}</span></a>
           <a className="nav-item" href="#eventos"><Clock3 size={18} /><span>Histórico de acessos</span></a>
         </nav>
-        <div className="sidebar-bottom">
-          <div className="privacy-card"><span className="privacy-icon"><ShieldCheck size={17} /></span><div><strong>Privacidade protegida</strong><p>Sem reconhecimento facial</p></div><Check size={15} className="privacy-check" /></div>
-          <div className="sidebar-user"><div className="avatar">UF</div><div><strong>Operador UESB</strong><small>Monitoramento</small></div><ChevronDown size={16} /></div>
-        </div>
+
       </aside>
 
       <main className="main-content" id="inicio">
         <div className="content-wrap" id="painel">
           <section className="page-heading">
             <div><div className="eyebrow"><span className="eyebrow-dot" /> FEIRA ACADÊMICA · UESB</div><h1>Painel de fluxo</h1><p>Acompanhe a ocupação e a movimentação dos acessos em tempo real.</p></div>
-            <div className="heading-actions"><span className="date-chip"><Clock3 size={15} />{clock.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: 'numeric' })}</span><button className="button-primary" onClick={() => void refresh()} disabled={loading}><RefreshCw size={16} className={loading ? 'spin' : ''} />{loading ? 'Atualizando' : 'Atualizar dados'}</button></div>
           </section>
 
           {!liveData && <div className="demo-banner"><Radio size={15} /><span>Exibindo dados de demonstração enquanto a API não responde.</span><button onClick={() => void refresh()}>Tentar novamente</button></div>}

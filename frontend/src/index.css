@@ -15,7 +15,7 @@
 @media(max-width:430px){.topbar{height:54px;padding:0 12px}.breadcrumbs{font-size:10px}.content-wrap{padding-left:12px;padding-right:12px}.page-heading h1{font-size:24px}.page-heading p{max-width:290px;line-height:1.5}.metric-card{padding:11px;min-height:122px}.metric-value{font-size:22px}.metric-note{font-size:8px}.overview-grid,.lower-grid{gap:10px}.panel{padding:14px}.camera-grid{gap:7px}.camera-visual{height:100px}.camera-meta{align-items:flex-start;flex-direction:column}.camera-meta>div{max-width:100%}.camera-health{align-self:flex-start}.occupancy-summary{flex-wrap:wrap}.occupancy-summary>strong{font-size:30px}.capacity-pill{margin-left:0}.flow-split>div{padding-left:5px;column-gap:4px}.flow-split span:nth-child(2){font-size:8px}.flow-split strong{font-size:11px}.page-footer{flex-direction:column}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 
-/* Identidade visual UEFlux IA: azul do logotipo e sem escala de lotação presumida. */
+/* Identidade visual UEFlux IA: azul do logotipo e sem escala de lotaï¿½ï¿½o presumida. */
 :root{--mint:#1688ee;--cyan:#56baff}
 .brand-mark{background:#fff url('/ueflux-logo.png') no-repeat center 37% / 74px 74px;box-shadow:0 7px 20px #1688ee26}
 .nav-item.active{background:linear-gradient(90deg,#102d4a,#142a3e);color:#76bdff}
@@ -31,7 +31,7 @@
 @media(max-width:430px){.occupancy-context{margin-top:12px;line-height:1.5}}
 .brand-mark{width:44px;height:44px;flex:0 0 44px;background-size:92px 92px;background-position:center 38%}
 
-/* Dashboard principal: conteúdo direto e resumo visual responsivo. */
+/* Dashboard principal: conteï¿½do direto e resumo visual responsivo. */
 .main-content{min-width:0}
 .content-wrap{max-width:1600px;padding-top:32px}
 .page-heading{margin-bottom:24px}
@@ -53,3 +53,31 @@
 @media(max-width:760px){.content-wrap{padding:24px 17px 17px}.page-heading{margin-bottom:20px}.metric-grid{gap:10px}.overview-grid{grid-template-columns:1fr;gap:12px;margin-top:12px}.occupancy-details{grid-template-columns:minmax(0,.8fr) minmax(240px,1.2fr);align-items:center;gap:15px}.flow-chart{border-top:0;border-left:1px solid #1d2b3c;padding:0 0 0 12px}.occupancy-panel,.status-panel{min-height:unset}}
 @media(max-width:520px){.occupancy-details{grid-template-columns:1fr;gap:13px}.flow-chart{border-left:0;border-top:1px solid #1d2b3c;padding:10px 0 0}.occupancy-panel .occupancy-summary>strong{font-size:36px}}
 .chart-loading{height:112px;display:grid;place-items:center;color:#8293a6;font-size:9px}
+
+/* ---------- Visual polish: depth, glass, micro-interactions ---------- */
+.app-shell{background:radial-gradient(ellipse at 82% -10%,rgba(46,94,122,.16),transparent 40%),radial-gradient(ellipse at 18% 112%,rgba(74,144,226,.07),transparent 44%),var(--bg)}
+.content-wrap{position:relative;isolation:isolate}
+.page-heading h1{font:800 28px Manrope,sans-serif;letter-spacing:-1.2px;background:linear-gradient(135deg,#e7edf5 55%,#9fd4ff 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;filter:drop-shadow(0 1px 0 rgba(0,0,0,.35))}
+.button-primary{background:linear-gradient(135deg,#258de8,#1688ee);border:none;box-shadow:0 4px 18px #1688ee26;letter-spacing:.4px}
+.button-primary:hover{filter:brightness(1.12);box-shadow:0 7px 24px #1688ee48;transform:translateY(-1px)}
+.button-primary:active{transform:translateY(0)}
+.metric-card,.panel{transition:transform .22s ease,box-shadow .22s ease,border-color .22s ease}
+.metric-card:hover{transform:translateY(-3px);border-color:#2e547a;box-shadow:0 14px 34px rgba(0,0,0,.30)}
+.metric-card:hover .metric-icon{transform:scale(1.1);box-shadow:0 0 20px currentColor55}
+.metric-icon{transition:transform .22s ease,box-shadow .22s ease}
+.metric-value{background:linear-gradient(135deg,#eef3f8 40%,#7fb3ff 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+.panel{position:relative;overflow:hidden;backdrop-filter:blur(8px)}
+.panel:before{content:'';position:absolute;inset:0;border-radius:inherit;padding:1px;background:linear-gradient(135deg,rgba(255,255,255,.05),rgba(255,255,255,.01));-webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);-webkit-mask-composite:destination-out;mask-composite:exclude;pointer-events:none}
+.camera-tile{transition:border-color .22s ease,transform .22s ease,box-shadow .22s ease}
+.camera-tile:hover{border-color:#4a90e2;transform:translateY(-2px);box-shadow:0 10px 24px rgba(16,88,160,.18)}
+.camera-tile:hover .camera-visual{filter:saturate(1.12) contrast(1.04)}
+.event-row:hover{background:#121e2c;border-left-color:#1688ee}
+.live-tag{box-shadow:0 0 16px rgba(44,122,77,.42)}
+.live-tag i{animation:pulse-live 2s ease-in-out infinite}
+@keyframes pulse-live{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.55;transform:scale(1.35)}}
+.occupancy-summary>strong{background:linear-gradient(135deg,#f1f6f8 40%,#5ab6ff 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;text-shadow:0 0 20px rgba(90,182,255,.35)}
+.occupancy-context-line{background:linear-gradient(90deg,#1688ee,#43b6ff)}
+.flow-split>div:hover{background:#142332;border-radius:6px}
+.status-row:hover{background:#101a28;border-radius:6px}
+.page-footer{background:linear-gradient(90deg,transparent,rgba(255,255,255,.03),transparent);padding:10px 0;border-top:1px solid #1c2938;margin-top:22px}
+@media(prefers-reduced-motion:reduce){.live-tag i{animation:none}.metric-card:hover{transform:none}.camera-tile:hover{transform:none}}

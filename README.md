@@ -122,6 +122,8 @@ Para subir todos os serviços (PostgreSQL, MediaMTX, Backend Node.js, AI Service
 docker compose up -d --build
 ```
 
+O frontend roda em modo de desenvolvimento nessa configuração. Depois da primeira inicialização, alterações em `frontend/src/App.tsx`, `frontend/src/index.css` e nos demais arquivos do frontend aparecem automaticamente em `http://localhost:3000`, sem reconstruir o container. Use `docker compose up -d --build frontend` após alterar dependências do frontend.
+
 Acessos:
 - **Dashboard Web:** [http://localhost:3000](http://localhost:3000)
 - **API Backend Node.js:** [http://localhost:4000](http://localhost:4000) (Health: `/health`)
