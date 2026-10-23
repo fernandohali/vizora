@@ -2,94 +2,136 @@
 
 **Sistema Inteligente de Contagem e Monitoramento de Acesso de Pessoas — UESB**
 
-O **UEFlux IA** é uma solução de visão computacional e inteligência artificial voltada para o monitoramento contínuo, seguro e em tempo real do fluxo de pessoas durante eventos, feiras acadêmicas e ambientes de circulação no campus da Universidade Estadual do Sudoeste da Bahia (UESB).
+O **UEFlux IA** é uma solução de visão computacional e inteligência artificial projetada para monitorar a circulação de pessoas durante eventos e feiras acadêmicas na Universidade Estadual do Sudoeste da Bahia (UESB). O sistema utiliza câmeras IP existentes para realizar a contagem automática de entradas e saídas através do cruzamento de linhas virtuais, sem dependência intrusiva de biometria facial, respeitando os preceitos da LGPD.
 
 ---
 
-## 🚀 Principais Funcionalidades
+## 🏛️ Arquitetura do Sistema
 
-- **Contagem Automática Bidirecional:** Contabilização precisa de entradas e saídas de pessoas utilizando linhas virtuais e rastreamento de trajetórias.
-- **Identificação do Fluxo por Câmera/Setor:** Monitoramento simultâneo de múltiplos acessos (portões, pavilhões, auditórios, módulos).
-- **Registro Temporal Auditável:** Armazenamento de data, hora e duração com vinculação a snapshots (fotos) do evento de passagem.
-- **Dashboard em Tempo Real:** Painel web interativo exibindo o número de pessoas presentes no recinto no momento, picos de entrada e taxa de rotatividade.
-- **Relatórios e Análises:** Gráficos de densidade temporal, histórico por período e exportação de dados para planejamento e segurança.
-- **Compatibilidade com Câmeras IP Existentes:** Integração direta com fluxos RTSP/ONVIF sem necessidade de aquisição de hardware proprietário.
-- **Privacidade e LGPD por Design:** Foco na análise de fluxo e contagem anônima sem dependência obrigatória de biometria facial intrusiva.
+O sistema é dividido em três camadas desacopladas e integradas por microsserviços via Docker:
 
----
-
-## 📁 Estrutura do Projeto
-
-```text
-UEFlux-IA/
-├── backend/
-│   ├── app/
-│   │   ├── api/           # Rotas REST e WebSocket para estatísticas e eventos
-│   │   ├── core/          # Configurações globais e inicialização de banco
-│   │   ├── models/        # Modelos relacionais (Camera, AccessEvent)
-│   │   ├── schemas/       # Schemas Pydantic de validação
-│   │   └── vision/        # Pipeline de Visão Computacional (YOLO + ByteTrack + Linhas de Contagem)
-│   ├── main.py            # Ponto de entrada da aplicação FastAPI
-│   └── requirements.txt   # Dependências do backend em Python
-├── config/
-│   └── cameras.example.json # Modelo de configuração de câmeras RTSP e linhas virtuais
-├── data/
-│   ├── snapshots/         # Imagens geradas nos eventos de entrada/saída
-│   └── ueflux.db          # Base de dados local (SQLite / aiosqlite)
-├── frontend/              # Interface do Dashboard (React / Vite)
-├── .env.example           # Variáveis de ambiente de exemplo
-├── .gitignore             # Arquivos ignorados pelo controle de versão
-├── ARCHITECTURE.md        # Detalhamento técnico e análise de privacidade (LGPD)
-└── README.md              # Documentação principal do projeto
+```
+           [ Câmeras IP PoE — Feira UESB ]
+                          │
+                   (Fluxos RTSP)
+                          │
+         ┌────────────────┴────────────────┐
+         ▼                                 ▼
+┌──────────────────┐             ┌──────────────────┐
+│  MediaMTX Server │             │  Motor de IA     │
+│  (RTSP ➔ WebRTC) │             │  (Python)        │
+└────────┬─────────┘             │  • YOLO26 / v8   │
+         │ (Vídeo ao vivo)       │  • ByteTrack     │
+         │                       │  • LineZone (SV) │
+         │                       └────────┬─────────┘
+         │                                │ (Eventos HTTP + Snapshots)
+         │                                ▼
+         │                       ┌──────────────────┐
+         │                       │  Backend Node.js │
+         │                       │  • Express API   │
+         │                       │  • Prisma ORM    │
+         │                       │  • PostgreSQL    │
+         │                       │  • WebSocket/io  │
+         │                       └────────┬─────────┘
+         │                                │ (Métricas & Alertas)
+         └────────────────┬───────────────┘
+                          ▼
+              ┌────────────────────────┐
+              │  Dashboard Web         │
+              │  (React + TypeScript)  │
+              │  • Lotação Tempo Real  │
+              │  • Vídeo WebRTC (<0.5s)│
+              │  • Relatórios & Fotos  │
+              └────────────────────────┘
 ```
 
 ---
 
 ## 🛠️ Stack Tecnológica
 
-- **Linguagem & Framework:** Python 3.10+, FastAPI
-- **Visão Computacional & IA:** Ultralytics YOLO (v8/v11), Supervision, OpenCV, ByteTrack
-- **Banco de Dados:** SQLAlchemy assíncrono + SQLite (ou PostgreSQL para produção de larga escala)
-- **Comunicação em Tempo Real:** WebSockets
-- **Interface Web:** React / Next.js / Tailwind CSS
+| Camada | Tecnologia | Finalidade |
+| :--- | :--- | :--- |
+| **Inteligência Artificial** | YOLO26 / YOLOv8 (Ultralytics) | Detecção da classe `person` em tempo real |
+| **Visão Computacional** | OpenCV + Python 3.10 | Captura e processamento de frames RTSP |
+| **Rastreamento de Objetos** | ByteTrack | Acompanhamento de trajetórias temporais |
+| **Contagem Bidirecional** | Supervision (`LineZone`) | Contabilização de entradas e saídas por linha virtual |
+| **Serviço de IA** | FastAPI | Controle de pipelines e exposição dos workers |
+| **Backend & Gateway** | Node.js + Express + TypeScript | Regras de negócio, câmeras, eventos e relatórios |
+| **Banco de Dados** | PostgreSQL + Prisma ORM | Armazenamento de acessos, logs e agregados diários |
+| **Tempo Real** | WebSockets (Socket.io) | Atualização instantânea dos contadores no dashboard |
+| **Streaming de Vídeo** | MediaMTX | Conversão RTSP para WebRTC (baixa latência) e HLS |
+| **Frontend** | React 18 + TypeScript + Tailwind CSS | Painel interativo moderno e responsivo |
+| **Infraestrutura** | Docker + Docker Compose | Orquestração completa dos 5 serviços |
 
 ---
 
-## ⚡ Guia Rápido de Instalação (Backend)
+## 📁 Estrutura de Diretórios
 
-### 1. Criar e ativar ambiente virtual
-```bash
-cd backend
-python -m venv .venv
-
-# Windows (PowerShell):
-.venv\Scripts\Activate.ps1
-
-# Linux/macOS:
-source .venv/bin/activate
+```text
+UEFlux-IA/
+├── ai-service/              # Motor de IA em Python
+│   ├── app/
+│   │   ├── api/             # Endpoints FastAPI para controle de câmeras
+│   │   └── vision/          # Pipeline YOLO + ByteTrack + LineZone + Snapshots
+│   ├── Dockerfile
+│   ├── main.py
+│   └── requirements.txt
+├── backend/                 # Backend em Node.js + TypeScript
+│   ├── prisma/
+│   │   └── schema.prisma    # Modelagem PostgreSQL (Camera, AccessEvent, User)
+│   ├── src/
+│   │   ├── config/          # Variáveis de ambiente
+│   │   ├── routes/          # Rotas REST (/events, /cameras, /stats)
+│   │   ├── services/        # Cliente Prisma
+│   │   ├── websocket/       # Gateway Socket.io para atualização instantânea
+│   │   ├── app.ts
+│   │   └── server.ts
+│   ├── Dockerfile
+│   └── package.json
+├── frontend/                # Painel Administrativo em React
+│   ├── src/
+│   │   ├── components/      # StatCard, CameraFeedCard, RecentEventsTable, Header
+│   │   ├── types/           # Interfaces TypeScript
+│   │   ├── App.tsx          # Tela principal do Dashboard
+│   │   └── main.tsx
+│   ├── Dockerfile
+│   └── package.json
+├── mediamtx/
+│   └── mediamtx.yml         # Configuração de conversão de RTSP para WebRTC/HLS
+├── config/
+│   └── cameras.example.json # Mapeamento de câmeras e coordenadas de linhas virtuais
+├── data/
+│   └── snapshots/           # Registro visual dos eventos de entrada/saída
+├── docker-compose.yml       # Orquestração de todos os containers
+├── ARCHITECTURE.md          # Análise de privacidade, hardware e LGPD
+└── README.md
 ```
-
-### 2. Instalar dependências
-```bash
-pip install -r requirements.txt
-```
-
-### 3. Configurar variáveis de ambiente
-Copie o arquivo `.env.example` na raiz do projeto para `.env`:
-```bash
-copy ..\.env.example .env
-```
-
-### 4. Executar o servidor FastAPI
-```bash
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
-```
-O servidor estará disponível em:
-- **API & Docs interativa:** [http://localhost:8000/docs](http://localhost:8000/docs)
-- **Snapshot Storage:** [http://localhost:8000/snapshots](http://localhost:8000/snapshots)
 
 ---
 
-## 📄 Decisão de Projeto: Contagem de Fluxo vs. Reconhecimento Facial
+## 🚀 Como Executar o Sistema
 
-Para uma análise comparativa aprofundada de requisitos, hardware e conformidade com a LGPD (Lei Geral de Proteção de Dados), consulte o documento [ARCHITECTURE.md](ARCHITECTURE.md).
+### Pré-requisitos
+- [Docker](https://www.docker.com/) e Docker Compose instalados.
+- (Opcional para desenvolvimento local sem Docker): Node.js 20+, Python 3.10+ e PostgreSQL.
+
+### Execução via Docker Compose (Recomendado)
+Para subir todos os serviços (PostgreSQL, MediaMTX, Backend Node.js, AI Service Python e Frontend React) com um único comando:
+
+```bash
+docker compose up -d --build
+```
+
+Acessos:
+- **Dashboard Web:** [http://localhost:3000](http://localhost:3000)
+- **API Backend Node.js:** [http://localhost:4000](http://localhost:4000) (Health: `/health`)
+- **API do Motor de IA Python:** [http://localhost:8000](http://localhost:8000) (Docs: `/docs`)
+- **Streaming WebRTC MediaMTX:** [http://localhost:8889](http://localhost:8889)
+
+---
+
+## ⚖️ Observação Sobre Licenciamento do YOLO (Ultralytics)
+
+O framework Ultralytics YOLO é distribuído sob licença **AGPL-3.0** (código aberto com compartilhamento mútuo) ou licença Enterprise comercial.
+- Para **pesquisa acadêmica, desenvolvimento interno na universidade ou projetos open-source mantidos pela UESB**, a licença AGPL-3.0 é perfeitamente aderente.
+- Caso o sistema venha a ser comercializado como software fechado (SaaS proprietário), a arquitetura do UEFlux IA foi construída com desacoplamento: o módulo de detecção pode ser substituído por modelos de licença permissiva como **YOLOv10 (Apache 2.0)** ou **RT-DETR (Apache 2.0)** via exportação ONNX sem impacto no restante da aplicação.

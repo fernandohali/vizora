@@ -1,0 +1,37 @@
+# MediaMTX Configuration for UEFlux IA
+# Converte streams RTSP das câmeras da UESB para WebRTC (WHEP) e HLS no navegador
+
+api: yes
+apiAddress: :9997
+
+# Portas dos protocolos
+rtspAddress: :8554
+rtspsAddress: :8555
+rtpAddress: :8000
+rtcpAddress: :8001
+
+# HLS para navegadores (compatibilidade universal)
+hlsAddress: :8888
+hlsAlwaysRemux: yes
+
+# WebRTC para streaming de baixíssima latência (< 500ms no painel)
+webrtcAddress: :8889
+webrtcEncryption: no
+webrtcLocalUDPAddress: :8189
+
+# Definição dos caminhos das câmeras da Feira da UESB
+paths:
+  # Câmera 1 - Portão Principal
+  cam-portao-principal:
+    source: rtsp://admin:senha123@192.168.1.100:554/stream1
+    sourceOnDemand: yes
+
+  # Câmera 2 - Auditório Central
+  cam-auditorio:
+    source: rtsp://admin:senha123@192.168.1.101:554/stream1
+    sourceOnDemand: yes
+
+  # Modo fallback / teste simulado por arquivo de vídeo ou webcam local
+  all:
+    readUser: ""
+    readPass: ""

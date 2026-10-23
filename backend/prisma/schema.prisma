@@ -1,0 +1,77 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum EventType {
+  ENTRY
+  EXIT
+}
+
+enum CameraStatus {
+  ONLINE
+  OFFLINE
+  WARNING
+}
+
+model Camera {
+  id          String        @id
+  name        String
+  location    String
+  rtspUrl     String
+  enabled     Boolean       @default(true)
+  status      CameraStatus  @default(OFFLINE)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  events      AccessEvent[]
+  aggregates  DailyAggregate[]
+
+  @@map("cameras")
+}
+
+model AccessEvent {
+  id           Int        @id @default(autoincrement())
+  cameraId     String
+  trackerId    Int?       // ID numérico temporário gerado pelo ByteTrack
+  eventType    EventType  // ENTRY ou EXIT
+  confidence   Float?
+  snapshotPath String?    // URL ou caminho do snapshot do momento
+  timestamp    DateTime   @default(now())
+
+  camera       Camera     @relation(fields: [cameraId], references: [id], onDelete: Cascade)
+
+  @@index([cameraId, timestamp])
+  @@index([timestamp])
+  @@map("access_events")
+}
+
+model DailyAggregate {
+  id           Int      @id @default(autoincrement())
+  cameraId     String
+  date         DateTime @db.Date
+  totalEntries Int      @default(0)
+  totalExits   Int      @default(0)
+  peakHour     Int?
+  maxOccupancy Int      @default(0)
+
+  camera       Camera   @relation(fields: [cameraId], references: [id], onDelete: Cascade)
+
+  @@unique([cameraId, date])
+  @@map("daily_aggregates")
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  name         String
+  role         String   @default("OPERATOR") // ADMIN, OPERATOR, VIEWER
+  passwordHash String
+  createdAt    DateTime @default(now())
+
+  @@map("users")
+}

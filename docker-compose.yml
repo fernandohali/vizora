@@ -1,0 +1,89 @@
+version: '3.8'
+
+services:
+  # 1. Banco de Dados Relacional
+  postgres:
+    image: postgres:16-alpine
+    container_name: ueflux_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgrespassword
+      POSTGRES_DB: ueflux_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # 2. Servidor de Mídia RTSP para WebRTC/HLS
+  mediamtx:
+    image: bluenviron/mediamtx:latest
+    container_name: ueflux_mediamtx
+    restart: unless-stopped
+    ports:
+      - "8554:8554"   # RTSP
+      - "8888:8888"   # HLS
+      - "8889:8889"   # WebRTC
+      - "9997:9997"   # API
+    volumes:
+      - ./mediamtx/mediamtx.yml:/mediamtx.yml:ro
+
+  # 3. Backend Gateway Node.js + Express + Prisma + WebSocket
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ueflux_backend
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    environment:
+      PORT: 4000
+      DATABASE_URL: "postgresql://postgres:postgrespassword@postgres:5432/ueflux_db?schema=public"
+      AI_SERVICE_URL: "http://ai-service:8000"
+      CORS_ORIGINS: "http://localhost:3000,http://localhost:5173"
+      SNAPSHOTS_DIR: "/app/snapshots"
+    volumes:
+      - ./data/snapshots:/app/snapshots
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # 4. Motor de IA e Visão Computacional (Python + YOLO26/v8 + ByteTrack + LineZone)
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: ueflux_ai_service
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      NODE_BACKEND_URL: "http://backend:4000/api/events"
+      SNAPSHOTS_DIR: "/app/data/snapshots"
+    volumes:
+      - ./data/snapshots:/app/data/snapshots
+      - ./ai-service/models:/app/models
+    depends_on:
+      - backend
+      - mediamtx
+
+  # 5. Dashboard Web React + Vite
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: ueflux_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
