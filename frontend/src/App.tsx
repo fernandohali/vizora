@@ -1,208 +1,228 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
-import { ArrowDownLeft, ArrowUpRight, Users, Video, RefreshCw } from 'lucide-react';
-import { Header } from './components/Header';
-import { StatCard } from './components/StatCard';
-import { RecentEventsTable } from './components/RecentEventsTable';
-import { CameraFeedCard } from './components/CameraFeedCard';
-import { AccessEvent, RealtimeStats, Camera } from './types';
+import {
+  Activity, ArrowDownLeft, ArrowUpRight, Camera, Check, ChevronDown,
+  Clock3, Download, Radio, RefreshCw, ShieldCheck,
+  Signal, Users, Video, Wifi, WifiOff,
+} from 'lucide-react';
 
-const BACKEND_URL = 'http://localhost:4000';
+const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:4000';
+const FlowCompositionChart = lazy(() => import('./components/FlowCompositionChart'));
 
-export function App() {
-  const [isConnected, setIsConnected] = useState(false);
-  const [stats, setStats] = useState<RealtimeStats>({
-    totalEntries: 1248,
-    totalExits: 862,
-    estimatedOccupancy: 386,
-    onlineCameras: 4,
-    totalCameras: 4,
-    lastUpdated: new Date().toISOString(),
-  });
+type Stats = {
+  totalEntries: number;
+  totalExits: number;
+  estimatedOccupancy: number;
+  onlineCameras: number;
+  totalCameras: number;
+  lastUpdated: string;
+};
+type Event = {
+  id: string | number;
+  cameraId?: string;
+  eventType: 'ENTRY' | 'EXIT';
+  timestamp: string;
+  camera?: { name?: string; location?: string };
+  snapshotPath?: string;
+};
+type CameraInfo = { id: string; name: string; location?: string; status?: string };
 
-  const [events, setEvents] = useState<AccessEvent[]>([
-    {
-      id: 1,
-      cameraId: 'cam-portao-principal',
-      eventType: 'ENTRY',
-      timestamp: new Date().toISOString(),
-      camera: { name: 'Portão Principal', location: 'Entrada Sul Feira' },
-      snapshotPath: '/snapshots/demo_entry.jpg'
-    },
-    {
-      id: 2,
-      cameraId: 'cam-portao-principal',
-      eventType: 'ENTRY',
-      timestamp: new Date(Date.now() - 15000).toISOString(),
-      camera: { name: 'Portão Principal', location: 'Entrada Sul Feira' }
-    },
-    {
-      id: 3,
-      cameraId: 'cam-auditorio',
-      eventType: 'EXIT',
-      timestamp: new Date(Date.now() - 45000).toISOString(),
-      camera: { name: 'Pavilhão Central', location: 'Acesso Pavilhão' }
+const initialStats: Stats = {
+  totalEntries: 1248,
+  totalExits: 862,
+  estimatedOccupancy: 386,
+  onlineCameras: 2,
+  totalCameras: 2,
+  lastUpdated: new Date().toISOString(),
+};
+const sampleEvents: Event[] = [
+  { id: 'sample-1', cameraId: 'cam-portao-principal', eventType: 'ENTRY', timestamp: new Date(Date.now() - 28_000).toISOString(), camera: { name: 'Portão principal' } },
+  { id: 'sample-2', cameraId: 'cam-pavilhao-central', eventType: 'EXIT', timestamp: new Date(Date.now() - 94_000).toISOString(), camera: { name: 'Pavilhão central' } },
+  { id: 'sample-3', cameraId: 'cam-portao-principal', eventType: 'ENTRY', timestamp: new Date(Date.now() - 168_000).toISOString(), camera: { name: 'Portão principal' } },
+];
+const sampleCameras: CameraInfo[] = [
+  { id: 'cam-portao-principal', name: 'Portão principal', location: 'Acesso sul · Entrada principal', status: 'ONLINE' },
+  { id: 'cam-pavilhao-central', name: 'Pavilhão central', location: 'Acesso ao pavilhão', status: 'ONLINE' },
+];
+
+function formatNumber(value: number) { return value.toLocaleString('pt-BR'); }
+function formatTime(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+function exportEvents(events: Event[]) {
+  const quote = (value: string) => `"${value.replace(/"/g, '""')}"`;
+  const rows = [
+    ['Direção', 'Câmera', 'Horário', 'Snapshot'],
+    ...events.map((event) => [
+      event.eventType === 'ENTRY' ? 'Entrada' : 'Saída',
+      event.camera?.name || event.cameraId || 'Câmera',
+      formatTime(event.timestamp),
+      event.snapshotPath || '',
+    ]),
+  ];
+  const content = `\uFEFF${rows.map((row) => row.map(quote).join(';')).join('\r\n')}`;
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `ueflux-eventos-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function App() {
+  const [stats, setStats] = useState<Stats>(initialStats);
+  const [events, setEvents] = useState<Event[]>(sampleEvents);
+  const [cameras, setCameras] = useState<CameraInfo[]>(sampleCameras);
+  const [connected, setConnected] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [liveData, setLiveData] = useState(false);
+  const [clock, setClock] = useState(new Date());
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [statsResponse, eventsResponse, cameraResponse] = await Promise.all([
+        fetch(`${API_URL}/api/stats/realtime`),
+        fetch(`${API_URL}/api/events?limit=8`),
+        fetch(`${API_URL}/api/cameras`),
+      ]);
+      if (statsResponse.ok) { setStats(await statsResponse.json()); setLiveData(true); }
+      if (eventsResponse.ok) {
+        const result = await eventsResponse.json();
+        if (Array.isArray(result)) setEvents(result);
+      }
+      if (cameraResponse.ok) {
+        const result = await cameraResponse.json();
+        if (Array.isArray(result)) setCameras(result);
+      }
+    } catch {
+      setLiveData(false);
+    } finally {
+      setLoading(false);
     }
-  ]);
-
-  const [cameras] = useState<Camera[]>([
-    {
-      id: 'cam-portao-principal',
-      name: 'Portão Principal (Entrada Sul)',
-      location: 'Acesso Principal Feira UESB',
-      rtspUrl: 'rtsp://192.168.1.100:554/stream1',
-      status: 'ONLINE'
-    },
-    {
-      id: 'cam-pavilhao-central',
-      name: 'Pavilhão de Exposições',
-      location: 'Módulo de Estandes Acadêmicos',
-      rtspUrl: 'rtsp://192.168.1.101:554/stream1',
-      status: 'ONLINE'
-    }
-  ]);
-
-  useEffect(() => {
-    // 1. Conexão WebSocket em tempo real
-    const socket = io(BACKEND_URL, {
-      reconnectionAttempts: 5,
-      timeout: 3000,
-    });
-
-    socket.on('connect', () => {
-      setIsConnected(true);
-      console.log('[Socket.io] Conectado ao UEFlux Backend');
-    });
-
-    socket.on('disconnect', () => {
-      setIsConnected(false);
-    });
-
-    // 2. Novo evento disparado pelo motor de IA
-    socket.on('ACCESS_EVENT', (newEvent: AccessEvent) => {
-      setEvents((prev) => [newEvent, ...prev.slice(0, 49)]);
-
-      setStats((prev) => {
-        const isEntry = newEvent.eventType === 'ENTRY';
-        const newEntries = isEntry ? prev.totalEntries + 1 : prev.totalEntries;
-        const newExits = !isEntry ? prev.totalExits + 1 : prev.totalExits;
-        return {
-          ...prev,
-          totalEntries: newEntries,
-          totalExits: newExits,
-          estimatedOccupancy: Math.max(0, newEntries - newExits),
-          lastUpdated: new Date().toISOString(),
-        };
-      });
-    });
-
-    // 3. Busca inicial de estatísticas da API
-    fetch(`${BACKEND_URL}/api/stats/realtime`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && data.totalEntries !== undefined) {
-          setStats(data);
-        }
-      })
-      .catch(() => console.log('Usando valores de exemplo enquanto a API inicializa.'));
-
-    fetch(`${BACKEND_URL}/api/events?limit=20`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (Array.isArray(data) && data.length > 0) {
-          setEvents(data);
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      socket.disconnect();
-    };
   }, []);
 
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => setClock(new Date()), 1000);
+    const socket = io(API_URL, { reconnectionAttempts: 5, timeout: 3000 });
+    socket.on('connect', () => setConnected(true));
+    socket.on('disconnect', () => setConnected(false));
+    socket.on('ACCESS_EVENT', (event: Event) => {
+      setLiveData(true);
+      setEvents((previous) => [event, ...previous.filter((item) => item.id !== event.id)].slice(0, 8));
+      setStats((previous) => {
+        const entry = event.eventType === 'ENTRY';
+        const totalEntries = previous.totalEntries + Number(entry);
+        const totalExits = previous.totalExits + Number(!entry);
+        return { ...previous, totalEntries, totalExits, estimatedOccupancy: Math.max(0, totalEntries - totalExits), lastUpdated: event.timestamp };
+      });
+    });
+    return () => { window.clearInterval(timer); socket.disconnect(); };
+  }, [refresh]);
+
+  const balance = useMemo(() => Math.max(0, stats.totalEntries - stats.totalExits), [stats]);
+  const cameraList = liveData ? cameras : sampleCameras;
+  const flowData = useMemo(() => [
+    { label: 'Entradas', value: stats.totalEntries, color: '#1688ee' },
+    { label: 'Saídas', value: stats.totalExits, color: '#f6a96b' },
+  ], [stats.totalEntries, stats.totalExits]);
+  const flowDomain = Math.max(stats.totalEntries, stats.totalExits, 1) * 1.16;
+
   return (
-    <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
-      <Header isConnected={isConnected} />
-
-      <main className="flex-1 max-w-7xl w-full mx-auto p-6 space-y-6">
-        {/* Banner Informativo da Feira */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900/90 to-cyan-950/40 border border-slate-800">
-          <div>
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
-              Painel de Lotação e Fluxo em Tempo Real
-            </h2>
-            <p className="text-xs text-slate-400">
-              Câmeras IP PoE conectadas na rede local da UESB • Detecção YOLO26 + ByteTrack
-            </p>
-          </div>
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <RefreshCw className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
-            <span>Atualizado: {new Date(stats.lastUpdated).toLocaleTimeString('pt-BR')}</span>
-          </div>
+    <div className="app-shell">
+      <aside className="sidebar">
+        <a className="brand" href="#inicio" aria-label="UEFlux IA, início">
+          <span className="brand-mark" aria-hidden="true" />
+          <span className="brand-copy"><strong>UEFlux<span> IA</span></strong><small>MONITORAMENTO INTELIGENTE</small></span>
+        </a>
+        <div className="side-label">OPERAÇÃO</div>
+        <nav className="side-nav" aria-label="Navegação principal">
+          <a className="nav-item active" href="#painel"><Activity size={18} /><span>Painel geral</span><i /></a>
+          <a className="nav-item" href="#cameras"><Video size={18} /><span>Câmeras</span><span className="nav-count">{stats.onlineCameras}</span></a>
+          <a className="nav-item" href="#eventos"><Clock3 size={18} /><span>Histórico de acessos</span></a>
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="privacy-card"><span className="privacy-icon"><ShieldCheck size={17} /></span><div><strong>Privacidade protegida</strong><p>Sem reconhecimento facial</p></div><Check size={15} className="privacy-check" /></div>
+          <div className="sidebar-user"><div className="avatar">UF</div><div><strong>Operador UESB</strong><small>Monitoramento</small></div><ChevronDown size={16} /></div>
         </div>
+      </aside>
 
-        {/* 4 Cards de Métricas Principais conforme especificação */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <StatCard
-            title="Entradas"
-            value={stats.totalEntries.toLocaleString('pt-BR')}
-            subtitle="Total acumulado no dia"
-            icon={ArrowDownLeft}
-            variant="emerald"
-          />
+      <main className="main-content" id="inicio">
+        <div className="content-wrap" id="painel">
+          <section className="page-heading">
+            <div><div className="eyebrow"><span className="eyebrow-dot" /> FEIRA ACADÊMICA · UESB</div><h1>Painel de fluxo</h1><p>Acompanhe a ocupação e a movimentação dos acessos em tempo real.</p></div>
+            <div className="heading-actions"><span className="date-chip"><Clock3 size={15} />{clock.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: 'numeric' })}</span><button className="button-primary" onClick={() => void refresh()} disabled={loading}><RefreshCw size={16} className={loading ? 'spin' : ''} />{loading ? 'Atualizando' : 'Atualizar dados'}</button></div>
+          </section>
 
-          <StatCard
-            title="Saídas"
-            value={stats.totalExits.toLocaleString('pt-BR')}
-            subtitle="Pessoas que deixaram o local"
-            icon={ArrowUpRight}
-            variant="amber"
-          />
+          {!liveData && <div className="demo-banner"><Radio size={15} /><span>Exibindo dados de demonstração enquanto a API não responde.</span><button onClick={() => void refresh()}>Tentar novamente</button></div>}
 
-          <StatCard
-            title="Saldo Estimado"
-            value={stats.estimatedOccupancy.toLocaleString('pt-BR')}
-            subtitle="Presentes no local agora"
-            icon={Users}
-            variant="cyan"
-          />
+          <section className="metric-grid" aria-label="Indicadores do dia">
+            <MetricCard label="Entradas hoje" value={formatNumber(stats.totalEntries)} note="Pessoas que acessaram o local" icon={<ArrowDownLeft size={19} />} tone="mint" trend="ENTRADAS" />
+            <MetricCard label="Saídas hoje" value={formatNumber(stats.totalExits)} note="Pessoas que deixaram o local" icon={<ArrowUpRight size={19} />} tone="orange" trend="SAÍDAS" />
+            <MetricCard label="Ocupação estimada" value={formatNumber(liveData ? stats.estimatedOccupancy : balance)} note="Pessoas estimadas no local" icon={<Users size={19} />} tone="blue" trend="AGORA" />
+            <MetricCard label="Câmeras online" value={`${stats.onlineCameras} / ${stats.totalCameras}`} note="Dispositivos de monitoramento" icon={<Video size={19} />} tone="violet" trend="STATUS" />
+          </section>
 
-          <StatCard
-            title="Câmeras Online"
-            value={`${stats.onlineCameras} / ${stats.totalCameras}`}
-            subtitle="Monitoramento ativo nos acessos"
-            icon={Video}
-            variant="blue"
-          />
-        </div>
+          <section className="overview-grid">
+            <article className="panel occupancy-panel">
+              <div className="panel-heading"><div><div className="section-kicker">ACOMPANHAMENTO</div><h2>Ocupação do local</h2></div><span className="live-tag"><i /> AO VIVO</span></div>
+              <div className="occupancy-details">
+                <div className="occupancy-copy">
+                  <div className="occupancy-summary"><strong>{formatNumber(liveData ? stats.estimatedOccupancy : balance)}</strong><span>pessoas no local</span></div>
+                  <div className="occupancy-context"><span className="occupancy-context-line" /><span>Estimativa pelo saldo de entradas e saídas de hoje</span></div>
+                </div>
+                <div className="flow-chart" role="img" aria-label={`Fluxo de hoje: ${formatNumber(stats.totalEntries)} entradas e ${formatNumber(stats.totalExits)} saídas`}>
+                  <div className="flow-chart-heading"><span>FLUXO DE HOJE</span><span>Pessoas</span></div>
+                  <Suspense fallback={<div className="chart-loading">Carregando gráfico…</div>}>
+                    <FlowCompositionChart data={flowData} domain={flowDomain} />
+                  </Suspense>
+                </div>
+              </div>
+              <div className="data-footnote"><ShieldCheck size={14} /> Contagem anônima por cruzamento de linha virtual</div>
+            </article>
 
-        {/* Grid de Vídeo e Histórico de Acessos */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Câmeras em Tempo Real */}
-          <div className="lg:col-span-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">Transmissão das Câmeras (RTSP/WebRTC)</h2>
-              <span className="text-xs text-slate-400">MediaMTX Server</span>
-            </div>
-            <div className="space-y-4">
-              {cameras.map((camera) => (
-                <CameraFeedCard key={camera.id} camera={camera} />
-              ))}
-            </div>
-          </div>
+            <article className="panel status-panel">
+              <div className="panel-heading"><div><div className="section-kicker">INFRAESTRUTURA</div><h2>Status do sistema</h2></div><button className="icon-button small" onClick={() => void refresh()} aria-label="Atualizar status"><RefreshCw size={16} className={loading ? 'spin' : ''} /></button></div>
+              <div className="status-row"><span className="status-symbol green"><Wifi size={17} /></span><div><strong>Serviço de contagem</strong><small>YOLO · ByteTrack</small></div><span className="status-value"><i />Operacional</span></div>
+              <div className="status-row"><span className="status-symbol cyan"><Signal size={17} /></span><div><strong>Conexão em tempo real</strong><small>WebSocket</small></div><span className={`status-value ${connected ? '' : 'waiting'}`}><i />{connected ? 'Conectado' : 'Aguardando'}</span></div>
+              <div className="status-row"><span className={`status-symbol ${liveData ? 'green' : 'amber'}`}>{liveData ? <Wifi size={17} /> : <WifiOff size={17} />}</span><div><strong>API de dados</strong><small>Gateway UEFlux</small></div><span className={`status-value ${liveData ? '' : 'waiting'}`}><i />{liveData ? 'Disponível' : 'Sem resposta'}</span></div>
+              <div className="system-note"><span className="system-note-icon"><ShieldCheck size={16} /></span><p><strong>Privacidade em primeiro lugar</strong><br />O sistema conta passagens sem identificar pessoas.</p></div>
+            </article>
+          </section>
 
-          {/* Tabela de Eventos Recentes */}
-          <div className="lg:col-span-7">
-            <RecentEventsTable events={events} />
-          </div>
+          <section className="lower-grid">
+            <article className="panel cameras-panel" id="cameras">
+              <div className="panel-heading"><div><div className="section-kicker">MONITORAMENTO</div><h2>Visão das câmeras</h2></div><button className="text-action" onClick={() => void refresh()}>Ver status <ChevronDown size={15} /></button></div>
+              <div className="camera-grid">{cameraList.length ? cameraList.slice(0, 2).map((camera, index) => <CameraTile key={camera.id} camera={camera} index={index} />) : <div className="empty-state">Nenhuma câmera cadastrada.</div>}</div>
+            </article>
+            <article className="panel events-panel" id="eventos">
+              <div className="panel-heading"><div><div className="section-kicker">ÚLTIMAS MOVIMENTAÇÕES</div><h2>Eventos recentes</h2></div><button className="icon-button small" onClick={() => exportEvents(events)} aria-label="Exportar eventos" title="Exportar eventos"><Download size={16} /></button></div>
+              <div className="events-list">{events.slice(0, 5).map((event) => <EventRow key={event.id} event={event} />)}{events.length === 0 && <div className="empty-state">Nenhum evento registrado ainda.</div>}</div>
+              <button className="all-events" onClick={() => void refresh()}>Atualizar histórico <RefreshCw size={14} /></button>
+            </article>
+          </section>
+
+          <footer className="page-footer"><span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span><span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span></footer>
         </div>
       </main>
-
-      <footer className="border-t border-slate-900 bg-slate-950 py-4 px-6 text-center text-xs text-slate-500">
-        UEFlux IA — Universidade Estadual do Sudoeste da Bahia (UESB) • Visão Computacional & Monitoramento Inteligente
-      </footer>
     </div>
   );
 }
 
-export default App;
+function MetricCard({ label, value, note, icon, tone, trend }: { label: string; value: string; note: string; icon: React.ReactNode; tone: string; trend: string }) {
+  return <article className="metric-card"><div className="metric-top"><span className={`metric-icon ${tone}`}>{icon}</span><span className="metric-trend">{trend}</span></div><div className="metric-label">{label}</div><strong className="metric-value">{value}</strong><div className="metric-note">{note}</div></article>;
+}
+
+function CameraTile({ camera, index }: { camera: CameraInfo; index: number }) {
+  const online = camera.status === 'ONLINE' || !camera.status;
+  return <div className="camera-tile"><div className={`camera-visual camera-visual-${index}`}><div className="camera-gridlines" /><div className="camera-topline"><span className={`camera-state ${online ? '' : 'offline'}`}><i />{online ? 'SINAL ATIVO' : 'OFFLINE'}</span><span className="camera-chip"><Camera size={13} /> CAM {String(index + 1).padStart(2, '0')}</span></div><div className="camera-center"><span className="camera-orbit"><Video size={22} /></span><span>{online ? 'Prévia de vídeo indisponível' : 'Câmera sem sinal'}</span></div><span className="camera-time">{formatTime(new Date().toISOString())}</span></div><div className="camera-meta"><div><strong>{camera.name}</strong><small>{camera.location || 'Localização não informada'}</small></div><span className={`camera-health ${online ? '' : 'offline'}`}><i />{online ? 'Online' : 'Offline'}</span></div></div>;
+}
+
+function EventRow({ event }: { event: Event }) {
+  const entry = event.eventType === 'ENTRY';
+  return <div className="event-row"><span className={`event-icon ${entry ? 'entry' : 'exit'}`}>{entry ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}</span><div className="event-info"><strong>{entry ? 'Entrada detectada' : 'Saída detectada'}</strong><small>{event.camera?.name || event.cameraId || 'Câmera'}</small></div><time>{formatTime(event.timestamp)}</time></div>;
+}
+
+export { App };
