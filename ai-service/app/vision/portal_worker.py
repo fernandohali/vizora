@@ -144,7 +144,7 @@ class PortalWorker:
                         self._publish_event(tracker_id)
                     if inside:
                         visible += 1
-                    color = (80, 211, 158) if state["counted"] else (0, 190, 255)
+                    color = (80, 211, 158) if state.counted else (0, 190, 255)
                     cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
                     cv2.circle(img, foot, 4, color, -1)
                     cv2.putText(img, f"ID {tracker_id}", (x1, max(16, y1-8)),
