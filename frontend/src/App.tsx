@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
+import { PortalMonitor } from './components/PortalMonitor';
 import {
   Activity, ArrowDownLeft, ArrowUpRight, Camera, ChevronDown,
   Clock3, Download, Radio, RefreshCw, ShieldCheck,
@@ -140,7 +141,7 @@ function App() {
         <div className="side-label">OPERAÇÃO</div>
         <nav className="side-nav" aria-label="Navegação principal">
           <a className="nav-item active" href="#painel"><Activity size={18} /><span>Painel geral</span><i /></a>
-          <a className="nav-item" href="#cameras"><Video size={18} /><span>Câmeras</span><span className="nav-count">{stats.onlineCameras}</span></a>
+          <a className="nav-item" href="#portal"><Video size={18} /><span>Câmeras</span><span className="nav-count">{stats.onlineCameras}</span></a>
           <a className="nav-item" href="#eventos"><Clock3 size={18} /><span>Histórico de acessos</span></a>
         </nav>
 
@@ -187,6 +188,8 @@ function App() {
               <div className="system-note"><span className="system-note-icon"><ShieldCheck size={16} /></span><p><strong>Privacidade em primeiro lugar</strong><br />O sistema conta passagens sem identificar pessoas.</p></div>
             </article>
           </section>
+
+          <PortalMonitor />
 
           <section className="lower-grid">
             <article className="panel cameras-panel" id="cameras">
