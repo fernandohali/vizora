@@ -31,12 +31,12 @@ class TestDirectionalGate(unittest.TestCase):
         self.assertFalse(self.gate.update(1, .60, True, 2))
 
     def test_two_people_counted_independently(self):
-        for i, y in enumerate([.83, .70, .60]):
-            self.assertFalse(self.gate.update(1, y, True, i)) if i != 2 else None
-            self.gate.update(2, y, True, i)
-        self.assertTrue(self.gate.update(1, .57, True, 3))
-        self.assertFalse(self.gate.update(1, .55, True, 4))
-        self.assertTrue(self.gate.tracks[2].counted or self.gate.tracks[2].crossed)
+        count = 0
+        for i, y in enumerate([.83, .70, .60, .57]):
+            count += int(self.gate.update(1, y, True, i))
+            count += int(self.gate.update(2, y, True, i))
+        self.assertEqual(count, 2)
+        self.assertFalse(self.gate.update(1, .50, True, 5))
 
     def test_expiration(self):
         self.gate.update(123, .84, True, 0)
