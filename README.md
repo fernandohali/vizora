@@ -111,6 +111,14 @@ UEFlux-IA/
 
 ## 🚀 Como Executar o Sistema
 
+### Contagem direcional no corredor central
+
+O serviço Python oferece dois modos de contagem: câmeras compatíveis com a linha única existente e o portal com confirmação direcional. O portal aceita RTSP, arquivo de vídeo e URL de transmissão do YouTube. Para o modo confirmado, envie duas linhas e um polígono ROI em coordenadas normalizadas (0 a 1), conforme `config/contador_corredor.example.json`. O mesmo ID precisa cruzar a linha de entrada de baixo para cima e depois a linha de confirmação; retornar antes da confirmação cancela a tentativa. Eventos confirmados são enviados como `ENTRY`.
+
+Com o stack iniciado, abra `http://localhost:8000/docs` e use `POST /portal/start` com o conteúdo de `docs/TESTE_PORTAL_LIVE.md` ou os parâmetros do exemplo de câmera. Substitua a URL de exemplo pela URL pública da live ou pelo RTSP real. Para interromper, use `POST /portal/{camera_id}/stop`. O modelo padrão é `yolo26n.pt` com ByteTrack.
+
+YouTube pode interromper ou restringir o fluxo. A geometria incluída é uma aproximação da imagem de referência e deve ser calibrada na transmissão real antes de tratar os totais como medição operacional.
+
 ### Pré-requisitos
 - [Docker](https://www.docker.com/) e Docker Compose instalados.
 - (Opcional para desenvolvimento local sem Docker): Node.js 20+, Python 3.10+ e PostgreSQL.

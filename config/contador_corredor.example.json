@@ -1,0 +1,22 @@
+{
+  "camera_id": "camera-corredor-central",
+  "rtsp_url": "https://www.youtube.com/watch?v=SUBSTITUA_PELO_ID_DA_LIVE",
+  "model_name": "yolo26n.pt",
+  "confidence": 0.4,
+  "save_snapshots": true,
+  "entry_from_side": 1,
+  "roi": [
+    [0.409, 0.515],
+    [0.572, 0.510],
+    [0.573, 0.790],
+    [0.410, 0.790]
+  ],
+  "entry_line": [
+    [0.411, 0.738],
+    [0.569, 0.738]
+  ],
+  "confirmation_line": [
+    [0.419, 0.635],
+    [0.565, 0.635]
+  ]
+}

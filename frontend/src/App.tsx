@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
+import { PortalMonitor } from './components/PortalMonitor';
 import {
   Activity, ArrowDownLeft, ArrowUpRight, Camera, ChevronDown,
   Clock3, Download, Radio, RefreshCw, ShieldCheck,
@@ -28,11 +29,11 @@ type Event = {
 type CameraInfo = { id: string; name: string; location?: string; status?: string };
 
 const initialStats: Stats = {
-  totalEntries: 1248,
-  totalExits: 862,
-  estimatedOccupancy: 386,
-  onlineCameras: 2,
-  totalCameras: 2,
+  totalEntries: 0,
+  totalExits: 0,
+  estimatedOccupancy: 0,
+  onlineCameras: 0,
+  totalCameras: 0,
   lastUpdated: new Date().toISOString(),
 };
 const sampleEvents: Event[] = [
@@ -72,8 +73,8 @@ function exportEvents(events: Event[]) {
 
 function App() {
   const [stats, setStats] = useState<Stats>(initialStats);
-  const [events, setEvents] = useState<Event[]>(sampleEvents);
-  const [cameras, setCameras] = useState<CameraInfo[]>(sampleCameras);
+  const [events, setEvents] = useState<Event[]>([]);
+  const [cameras, setCameras] = useState<CameraInfo[]>([]);
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(false);
   const [liveData, setLiveData] = useState(false);
@@ -123,7 +124,7 @@ function App() {
   }, [refresh]);
 
   const balance = useMemo(() => Math.max(0, stats.totalEntries - stats.totalExits), [stats]);
-  const cameraList = liveData ? cameras : sampleCameras;
+  const cameraList = cameras;
   const flowData = useMemo(() => [
     { label: 'Entradas', value: stats.totalEntries, color: '#1688ee' },
     { label: 'Saídas', value: stats.totalExits, color: '#f6a96b' },
@@ -140,7 +141,7 @@ function App() {
         <div className="side-label">OPERAÇÃO</div>
         <nav className="side-nav" aria-label="Navegação principal">
           <a className="nav-item active" href="#painel"><Activity size={18} /><span>Painel geral</span><i /></a>
-          <a className="nav-item" href="#cameras"><Video size={18} /><span>Câmeras</span><span className="nav-count">{stats.onlineCameras}</span></a>
+          <a className="nav-item" href="#portal"><Video size={18} /><span>Câmeras</span><span className="nav-count">{stats.onlineCameras}</span></a>
           <a className="nav-item" href="#eventos"><Clock3 size={18} /><span>Histórico de acessos</span></a>
         </nav>
 
@@ -152,7 +153,7 @@ function App() {
             <div><div className="eyebrow"><span className="eyebrow-dot" /> FEIRA ACADÊMICA · UESB</div><h1>Painel de fluxo</h1><p>Acompanhe a ocupação e a movimentação dos acessos em tempo real.</p></div>
           </section>
 
-          {!liveData && <div className="demo-banner"><Radio size={15} /><span>Exibindo dados de demonstração enquanto a API não responde.</span><button onClick={() => void refresh()}>Tentar novamente</button></div>}
+          {!liveData && <div className="demo-banner"><Radio size={15} /><span>Sem conexão com a API. Indicadores indisponíveis; os valores zerados não significam ausência de pessoas.</span><button onClick={() => void refresh()}>Tentar novamente</button></div>}
 
           <section className="metric-grid" aria-label="Indicadores do dia">
             <MetricCard label="Entradas hoje" value={formatNumber(stats.totalEntries)} note="Pessoas que acessaram o local" icon={<ArrowDownLeft size={19} />} tone="mint" trend="ENTRADAS" />
@@ -181,12 +182,14 @@ function App() {
 
             <article className="panel status-panel">
               <div className="panel-heading"><div><div className="section-kicker">INFRAESTRUTURA</div><h2>Status do sistema</h2></div><button className="icon-button small" onClick={() => void refresh()} aria-label="Atualizar status"><RefreshCw size={16} className={loading ? 'spin' : ''} /></button></div>
-              <div className="status-row"><span className="status-symbol green"><Wifi size={17} /></span><div><strong>Serviço de contagem</strong><small>YOLO · ByteTrack</small></div><span className="status-value"><i />Operacional</span></div>
+              <div className="status-row"><span className="status-symbol green"><Wifi size={17} /></span><div><strong>Serviço de contagem</strong><small>YOLO · ByteTrack</small></div><span className="status-value waiting"><i />Verificar no monitor</span></div>
               <div className="status-row"><span className="status-symbol cyan"><Signal size={17} /></span><div><strong>Conexão em tempo real</strong><small>WebSocket</small></div><span className={`status-value ${connected ? '' : 'waiting'}`}><i />{connected ? 'Conectado' : 'Aguardando'}</span></div>
               <div className="status-row"><span className={`status-symbol ${liveData ? 'green' : 'amber'}`}>{liveData ? <Wifi size={17} /> : <WifiOff size={17} />}</span><div><strong>API de dados</strong><small>Gateway UEFlux</small></div><span className={`status-value ${liveData ? '' : 'waiting'}`}><i />{liveData ? 'Disponível' : 'Sem resposta'}</span></div>
               <div className="system-note"><span className="system-note-icon"><ShieldCheck size={16} /></span><p><strong>Privacidade em primeiro lugar</strong><br />O sistema conta passagens sem identificar pessoas.</p></div>
             </article>
           </section>
+
+          <PortalMonitor />
 
           <section className="lower-grid">
             <article className="panel cameras-panel" id="cameras">
