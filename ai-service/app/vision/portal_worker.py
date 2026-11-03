@@ -11,7 +11,7 @@ import requests
 from ultralytics import YOLO
 import supervision as sv
 
-DEFAULT_ROI = [[0.41, 0.78], [0.57, 0.78], [0.57, 0.51], [0.41, 0.51]]
+DEFAULT_ROI = [[0.405, 0.92], [0.576, 0.92], [0.576, 0.51], [0.405, 0.51]]
 
 
 def is_inside(point, polygon):
