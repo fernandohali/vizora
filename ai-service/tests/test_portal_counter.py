@@ -1,61 +1,68 @@
-"""Testes executáveis com python -m unittest discover -s tests -v."""
+"""Testes do editor de linhas e da contagem (sem dependências de vídeo).
+
+Execução dentro da pasta ai-service:
+    python -m unittest discover -s tests -v
+"""
 import unittest
-from app.vision.portal_counter import DirectionalGate
+
+from app.vision.portal_counter import (
+    DEFAULT_ENTRY, DEFAULT_CONFIRM, DirectionalGate, validate_lines,
+)
 
 
 class TestDirectionalGate(unittest.TestCase):
     def setUp(self):
-        self.g = DirectionalGate(entry_y=.78, confirm_y=.71)
+        self.gate = DirectionalGate(DEFAULT_ENTRY, DEFAULT_CONFIRM)
 
-    def update(self, tid, y, frame, inside=False, approach=False):
-        return self.g.update(tid, y, inside, frame, approach)
+    def path(self, tid, points):
+        return [self.gate.update(tid, point, i) for i, point in enumerate(points)]
 
-    def test_entry_counts_once(self):
-        self.assertFalse(self.update(1, .84, 0, approach=True))
-        self.assertFalse(self.update(1, .80, 1, approach=True))
-        self.assertFalse(self.update(1, .765, 2, inside=True))
-        self.assertTrue(self.update(1, .70, 3, inside=True))
-        self.assertFalse(self.update(1, .60, 4, inside=True))
+    def test_entry_counts_only_once(self):
+        events = self.path(1, [(.485, .84), (.485, .76), (.485, .72),
+                               (.485, .68), (.485, .64), (.485, .82)])
+        self.assertEqual(sum(events), 1)
 
-    def test_return_does_not_count(self):
-        for i, (y, roi, approach) in enumerate([
-            (.84, False, True), (.76, True, False), (.74, True, False),
-            (.80, False, True), (.86, False, True),
-        ]):
-            self.assertFalse(self.update(1, y, i, roi, approach))
+    def test_reverse_never_counts(self):
+        self.assertEqual(sum(self.path(1, [(.485, .65), (.485, .70),
+                                           (.485, .76), (.485, .84)])), 0)
 
-    def test_reverse_does_not_count(self):
-        for i, (y, roi, approach) in enumerate([
-            (.66, True, False), (.72, True, False), (.76, True, False),
-            (.82, False, True),
-        ]):
-            self.assertFalse(self.update(1, y, i, roi, approach))
+    def test_return_before_confirmation_is_ignored(self):
+        self.assertEqual(sum(self.path(1, [(.485, .85), (.485, .76),
+                                           (.485, .74), (.485, .83)])), 0)
 
-    def test_passerby_does_not_count(self):
-        for i, y in enumerate([.86, .84, .82, .85]):
-            self.assertFalse(self.update(1, y, i, approach=True))
+    def test_passerby_outside_gate_not_counted(self):
+        self.assertEqual(sum(self.path(1, [(.25, .85), (.25, .77),
+                                           (.25, .70), (.25, .65)])), 0)
 
-    def test_started_inside_does_not_count(self):
-        for i, y in enumerate([.76, .74, .70]):
-            self.assertFalse(self.update(1, y, i, inside=True))
+    def test_person_starting_inside_does_not_count(self):
+        self.assertEqual(sum(self.path(1, [(.485, .75), (.485, .72),
+                                           (.485, .68)])), 0)
 
-    def test_two_people_count(self):
-        for i, (y, inside, approach) in enumerate([
-            (.83, False, True), (.76, True, False), (.70, True, False),
-        ]):
-            self.update(1, y, i, inside, approach)
-            self.update(2, y, i, inside, approach)
-        self.assertTrue(self.g.tracks[1].counted)
-        self.assertTrue(self.g.tracks[2].counted)
+    def test_two_independent_tracks(self):
+        points = [(.485, .85), (.485, .75), (.485, .68)]
+        self.assertEqual(sum(self.path(10, points)), 1)
+        self.assertEqual(sum(self.path(11, points)), 1)
 
-    def test_outside_cannot_count(self):
-        for i, y in enumerate([.86, .80, .75, .70]):
-            self.assertFalse(self.update(1, y, i, approach=True))
+    def test_inclined_lines(self):
+        gate = DirectionalGate(
+            [[.4, .80], [.6, .76]],
+            [[.43, .72], [.57, .68]],
+        )
+        pts = [(.50, .85), (.50, .76), (.50, .73), (.50, .67)]
+        self.assertEqual(sum(gate.update(99, p, i) for i, p in enumerate(pts)), 1)
 
-    def test_old_tracks_expire(self):
-        self.update(7, .85, 0, approach=True)
-        self.g.expire(182)
-        self.assertNotIn(7, self.g.tracks)
+    def test_too_short_line_is_invalid(self):
+        with self.assertRaises(ValueError):
+            validate_lines([[.4,.8],[.401,.8]], DEFAULT_CONFIRM)
+
+    def test_crossed_lines_are_invalid(self):
+        with self.assertRaises(ValueError):
+            validate_lines(DEFAULT_ENTRY, [[.54,.70],[.43,.70]])
+
+    def test_old_track_expires(self):
+        self.gate.update(13, (.48, .85), 0)
+        self.gate.expire(181)
+        self.assertNotIn(13, self.gate.tracks)
 
 
 if __name__ == "__main__":
