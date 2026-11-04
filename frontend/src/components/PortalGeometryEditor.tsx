@@ -110,7 +110,7 @@ export function PortalGeometryEditor({ geometry, onChange, editing }: Props) {
           stroke="transparent" strokeWidth={24} vectorEffect="non-scaling-stroke"
           className="portal-drag-line" onPointerDown={event => beginDrag(event, key, null)}/>
         {line.map((point, index) =>
-          <circle key={index} cx={point[0]} cy={point[1]} r={10}
+          <circle key={index} cx={point[0]} cy={point[1]} r={22}
             stroke={color} strokeWidth={3} vectorEffect="non-scaling-stroke"
             fill="#081624" className="portal-drag-handle"
             onPointerDown={event => beginDrag(event, key, index)}/>)}
