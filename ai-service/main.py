@@ -54,9 +54,9 @@ class CameraStartRequest(BaseModel):
 class PortalRequest(BaseModel):
     camera_id: str = Field(min_length=1, max_length=64)
     source: str = Field(min_length=5)
-    roi: List[List[float]] = Field(default_factory=lambda: [[.405,.92],[.576,.92],[.576,.51],[.405,.51]])
+    roi: List[List[float]] = Field(default_factory=lambda: [[.408,.78],[.569,.78],[.513,.47],[.443,.47]])
     entry_y: float = Field(default=.78, ge=0, le=1)
-    confirm_y: float = Field(default=.58, ge=0, le=1)
+    confirm_y: float = Field(default=.71, ge=0, le=1)
     model_name: str = "yolo26n.pt"
     confidence: float = Field(default=.38, ge=.1, le=.95)
 
