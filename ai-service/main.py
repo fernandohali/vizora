@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.vision.pipeline import CameraStreamWorker
 from app.vision.portal_worker import PortalWorker
+from app.vision.portal_counter import validate_lines, DEFAULT_ENTRY, DEFAULT_CONFIRM
 
 app = FastAPI(title="UEFlux IA - Monitoramento do Portal", version="1.1.0")
 app.add_middleware(CORSMiddleware,
@@ -59,6 +60,28 @@ class PortalRequest(BaseModel):
     confirm_y: float = Field(default=.71, ge=0, le=1)
     model_name: str = "yolo26n.pt"
     confidence: float = Field(default=.38, ge=.1, le=.95)
+    entry_line: Optional[List[List[float]]] = None
+    confirmation_line: Optional[List[List[float]]] = None
+
+    @model_validator(mode="after")
+    def validate_portal_lines(self):
+        if (self.entry_line is None) != (self.confirmation_line is None):
+            raise ValueError("Defina ambas as linhas")
+        if self.entry_line is not None:
+            validate_lines(self.entry_line, self.confirmation_line)
+        elif self.confirm_y >= self.entry_y:
+            raise ValueError("Confirmação deve ficar acima da entrada")
+        return self
+
+
+class PortalGeometryRequest(BaseModel):
+    entry_line: List[List[float]]
+    confirmation_line: List[List[float]]
+
+    @model_validator(mode="after")
+    def validate_geometry(self):
+        validate_lines(self.entry_line, self.confirmation_line)
+        return self
 
 
 @app.get("/health")
@@ -123,8 +146,6 @@ def portal_start(req: PortalRequest):
         raise HTTPException(400, "Fonte deve ser uma URL válida")
     if len(req.roi) < 3 or any(len(p) != 2 or any(not 0 <= c <= 1 for c in p) for p in req.roi):
         raise HTTPException(400, "ROI deve ser um polígono normalizado em [0,1]")
-    if req.confirm_y >= req.entry_y:
-        raise HTTPException(400, "Confirmação deve ficar acima da linha de entrada")
     old = portal_workers.get(req.camera_id)
     if old:
         old.stop()
@@ -132,10 +153,21 @@ def portal_start(req: PortalRequest):
         camera_id=req.camera_id, source=req.source,
         backend_url=os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events"),
         model=req.model_name, confidence=req.confidence,
-        roi=req.roi, entry_y=req.entry_y, confirm_y=req.confirm_y)
+        roi=req.roi, entry_y=req.entry_y, confirm_y=req.confirm_y,
+        entry_line=req.entry_line or [[DEFAULT_ENTRY[0][0], req.entry_y], [DEFAULT_ENTRY[1][0], req.entry_y]],
+        confirmation_line=req.confirmation_line or [[DEFAULT_CONFIRM[0][0], req.confirm_y], [DEFAULT_CONFIRM[1][0], req.confirm_y]])
     portal_workers[req.camera_id] = worker
     worker.start()
     return worker.metrics()
+
+
+@app.put("/portal/{camera_id}/geometry")
+def update_portal_geometry(camera_id: str, req: PortalGeometryRequest):
+    worker = portal_workers.get(camera_id)
+    if not worker:
+        raise HTTPException(404, "Câmera não iniciada")
+    return {"geometry": worker.update_geometry(req.entry_line, req.confirmation_line),
+            "entries": worker.entries, "message": "Geometria aplicada sem reiniciar a câmera"}
 
 
 @app.get("/portal/{camera_id}/status")
