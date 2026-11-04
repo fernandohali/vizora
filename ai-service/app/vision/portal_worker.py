@@ -1,5 +1,4 @@
 """Portal direcional: acompanha pés das pessoas, exige cruzamento e confirmação."""
-import collections
 import threading
 import time
 from datetime import datetime, timezone
@@ -10,8 +9,9 @@ import numpy as np
 import requests
 from ultralytics import YOLO
 import supervision as sv
+from app.vision.portal_counter import DirectionalGate
 
-DEFAULT_ROI = [[0.405, 0.92], [0.576, 0.92], [0.576, 0.51], [0.405, 0.51]]
+DEFAULT_ROI = [[0.408, 0.78], [0.569, 0.78], [0.513, 0.47], [0.443, 0.47]]
 
 
 def is_inside(point, polygon):
@@ -20,7 +20,7 @@ def is_inside(point, polygon):
 
 class PortalWorker:
     def __init__(self, camera_id, source, backend_url, model="yolov8n.pt",
-                 confidence=0.38, roi=None, entry_y=0.78, confirm_y=0.58):
+                 confidence=0.38, roi=None, entry_y=0.78, confirm_y=0.71):
         self.camera_id = camera_id
         self.source = source
         self.backend_url = backend_url
@@ -37,7 +37,9 @@ class PortalWorker:
         self.frame = None
         self.frame_index = 0
         self.lock = threading.Lock()
-        self.tracks = {}
+        self.gate = DirectionalGate(entry_y=entry_y, confirm_y=confirm_y)
+        self.armed = 0
+        self.crossed = 0
         self.thread = None
 
     def start(self):
@@ -61,6 +63,7 @@ class PortalWorker:
         return {"camera_id": self.camera_id, "running": self.is_running,
                 "status": self.status, "error": self.error,
                 "entries": self.entries, "people_visible": self.people_visible,
+                "armed": self.armed, "crossed": self.crossed,
                 "processed_frames": self.frame_index}
 
     def _resolve_source(self):
@@ -126,7 +129,9 @@ class PortalWorker:
                     continue
                 failures = 0
                 height, width = img.shape[:2]
-                polygon = [(int(x * width), int(y * height)) for x, y in self.roi]
+                # Bottom edge is the real gate, not the sidewalk. Align ROI with entry slider.
+                roi = [[x, self.entry_y if i < 2 else y] for i, (x, y) in enumerate(self.roi)]
+                polygon = [(int(x * width), int(y * height)) for x, y in roi]
                 entry_line = self.entry_y * height
                 confirm_line = self.confirm_y * height
                 detections = sv.Detections.from_ultralytics(
@@ -142,47 +147,47 @@ class PortalWorker:
                     foot = ((x1 + x2) // 2, y2)
                     inside = is_inside(foot, polygon)
                     active_ids.add(tracker_id)
-                    state = self.tracks.setdefault(tracker_id, {"stage": 0, "last": foot, "seen": 0, "counted": False})
-                    previous = state["last"]
-                    state["seen"] = self.frame_index
-                    # The subject must first be observed below entry threshold, then move up.
-                    if state["stage"] == 0 and foot[1] >= entry_line and inside:
-                        state["stage"] = 1
-                    elif state["stage"] == 1 and inside and previous[1] >= entry_line and foot[1] < entry_line:
-                        state["stage"] = 2
-                    elif state["stage"] == 2 and inside and foot[1] <= confirm_line:
-                        state["stage"] = 3
-                        if not state["counted"]:
-                            state["counted"] = True
-                            self.entries += 1
-                            self._publish_event(tracker_id)
-                    if state["stage"] == 2 and foot[1] > entry_line + 12:
-                        state["stage"] = 1  # return before confirmation => no count
-                    state["last"] = foot
+                    # A very short strip OUTSIDE the gate only arms an approaching track.
+                    # It does not add to the count and excludes unrelated pavement traffic.
+                    left_gate = min(p[0] for p in polygon[:2])
+                    right_gate = max(p[0] for p in polygon[:2])
+                    in_approach = (left_gate + 5 <= foot[0] <= right_gate - 5
+                                   and entry_line <= foot[1] <= entry_line + height * 0.09)
+                    just_counted = self.gate.update(
+                        tracker_id, foot[1] / height, inside, self.frame_index,
+                        in_approach=in_approach)
+                    state = self.gate.tracks[tracker_id]
+                    if just_counted:
+                        self.entries += 1
+                        self._publish_event(tracker_id)
                     if inside:
                         visible += 1
-                    color = (80, 211, 158) if state["counted"] else (0, 190, 255)
+                    # Do not annotate pedestrians outside the portal.
+                    if not inside and not in_approach:
+                        continue
+                    color = (80, 211, 158) if state.counted else (0, 190, 255)
                     cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
                     cv2.circle(img, foot, 4, color, -1)
                     cv2.putText(img, f"ID {tracker_id}", (x1, max(16, y1-8)),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
 
-                for tid in list(self.tracks):
-                    if self.frame_index - self.tracks[tid]["seen"] > 180:
-                        del self.tracks[tid]
-                cv2.polylines(img, [np.asarray(polygon, np.int32)], True, (255, 190, 50), 2)
-                # Show entry / confirmation segments using ROI's horizontal extent
-                left = min(p[0] for p in polygon)
-                right = max(p[0] for p in polygon)
-                cv2.line(img, (left, int(entry_line)), (right, int(entry_line)), (60, 225, 90), 3)
-                cv2.line(img, (left, int(confirm_line)), (right, int(confirm_line)), (50, 210, 255), 2)
-                arrow_x = (left + right)//2
-                cv2.arrowedLine(img, (arrow_x, int(entry_line)-8),
-                                (arrow_x, int(confirm_line)+8), (45, 80, 240), 3, tipLength=0.25)
+                self.gate.expire(self.frame_index)
+                diagnostics = self.gate.counts(active_ids)
+                self.armed = diagnostics["armed"]
+                self.crossed = diagnostics["crossed"]
+                # A single visible entrance line; confirmation stays internal.
+                left_gate = min(p[0] for p in polygon[:2])
+                right_gate = max(p[0] for p in polygon[:2])
+                cv2.line(img, (left_gate, int(entry_line)), (right_gate, int(entry_line)),
+                         (60, 225, 90), 3, cv2.LINE_AA)
+                arrow_x = (left_gate + right_gate) // 2
+                cv2.arrowedLine(img, (arrow_x, int(entry_line) - 8),
+                                (arrow_x, int(entry_line) - int(height * 0.075)),
+                                (50, 95, 245), 3, cv2.LINE_AA, tipLength=0.28)
                 cv2.rectangle(img, (8, 8), (310, 74), (8, 17, 27), -1)
                 cv2.putText(img, f"ENTRADAS: {self.entries}  NA ROI: {visible}", (17, 34),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.65, (90, 220, 170), 2)
-                cv2.putText(img, "SENTIDO VALIDO: BAIXO -> CIMA", (17, 58),
+                cv2.putText(img, "ENTRADA: BAIXO -> CIMA | RETORNO IGNORADO", (17, 58),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 233, 238), 1)
                 ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 78])
                 if ok:
