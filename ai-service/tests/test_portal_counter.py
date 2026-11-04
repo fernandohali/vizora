@@ -26,6 +26,11 @@ class TestDirectionalGate(unittest.TestCase):
         self.assertEqual(sum(self.path(1, [(.485, .65), (.485, .70),
                                            (.485, .76), (.485, .84)])), 0)
 
+    def test_reverse_gate_counts_exit(self):
+        reverse = DirectionalGate(DEFAULT_CONFIRM, DEFAULT_ENTRY)
+        points = [(.485, .65), (.485, .72), (.485, .85)]
+        self.assertEqual(sum(reverse.update(1, point, i) for i, point in enumerate(points)), 1)
+
     def test_return_before_confirmation_is_ignored(self):
         self.assertEqual(sum(self.path(1, [(.485, .85), (.485, .76),
                                            (.485, .74), (.485, .83)])), 0)
@@ -35,8 +40,11 @@ class TestDirectionalGate(unittest.TestCase):
                                            (.25, .70), (.25, .65)])), 0)
 
     def test_person_starting_inside_does_not_count(self):
-        self.assertEqual(sum(self.path(1, [(.485, .75), (.485, .72),
+        self.assertEqual(sum(self.path(1, [(.485, .72), (.485, .70),
                                            (.485, .68)])), 0)
+
+    def test_person_first_detected_just_after_entry_counts(self):
+        self.assertEqual(sum(self.path(2, [(.485, .75), (.485, .68)])), 1)
 
     def test_two_independent_tracks(self):
         points = [(.485, .85), (.485, .75), (.485, .68)]
@@ -50,6 +58,15 @@ class TestDirectionalGate(unittest.TestCase):
         )
         pts = [(.50, .85), (.50, .76), (.50, .73), (.50, .67)]
         self.assertEqual(sum(gate.update(99, p, i) for i, p in enumerate(pts)), 1)
+
+    def test_entry_and_confirmation_between_sampled_frames(self):
+        self.assertEqual(sum(self.path(21, [(.485, .84), (.485, .64)])), 1)
+
+    def test_skipped_approach_band_still_counts_tracked_crossing(self):
+        self.assertEqual(sum(self.path(23, [(.485, .92), (.485, .74), (.485, .64)])), 1)
+
+    def test_large_tracking_jump_does_not_count(self):
+        self.assertEqual(sum(self.path(22, [(.485, .84), (.485, .48)])), 0)
 
     def test_too_short_line_is_invalid(self):
         with self.assertRaises(ValueError):

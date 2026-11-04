@@ -64,6 +64,13 @@ services:
     environment:
       NODE_BACKEND_URL: "http://backend:4000/api/events"
       SNAPSHOTS_DIR: "/app/data/snapshots"
+      UEFLUX_TORCH_THREADS: "2"
+      UEFLUX_INFERENCE_SIZE: "384"
+      UEFLUX_PERSON_MODEL: "/app/yolo26s_openvino_model"
+      UEFLUX_OV_THREADS: "2"
+      PORTA_1_RTSP_URL: "${PORTA_1_RTSP_URL:-}"
+      PORTA_2_RTSP_URL: "${PORTA_2_RTSP_URL:-}"
+      PORTA_3_RTSP_URL: "${PORTA_3_RTSP_URL:-}"
     volumes:
       - ./data/snapshots:/app/data/snapshots
       - ./ai-service/models:/app/models

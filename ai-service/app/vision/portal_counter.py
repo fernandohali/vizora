@@ -59,6 +59,7 @@ class TrackState:
     crossed: bool = False
     counted: bool = False
     last_seen: int = 0
+    last_foot: tuple | None = None
 
 
 class DirectionalGate:
@@ -76,6 +77,8 @@ class DirectionalGate:
         foot = tuple(foot)
         state = self.tracks.setdefault(int(track_id), TrackState())
         state.last_seen = frame_index
+        previous = state.last_foot
+        state.last_foot = foot
         if state.counted:
             return False
 
@@ -84,25 +87,50 @@ class DirectionalGate:
         lateral_start = segment_position(self.entry, foot)
         lateral_end = segment_position(self.confirmation, foot)
         inside = within_quad(foot, self.quad)
+        crossed_entry = False
+        crossed_confirmation = False
+        if previous is not None and hypot(foot[0]-previous[0], foot[1]-previous[1]) <= .25:
+            previous_entry_d = signed_distance(self.entry, previous, midpoint(self.confirmation))
+            if previous_entry_d <= -MARGIN and entry_d >= MARGIN:
+                progress = -previous_entry_d / (entry_d - previous_entry_d)
+                intersection = (previous[0] + progress * (foot[0]-previous[0]),
+                                previous[1] + progress * (foot[1]-previous[1]))
+                crossed_entry = 0 <= segment_position(self.entry, intersection) <= 1
+            previous_confirm_d = -signed_distance(self.confirmation, previous, midpoint(self.entry))
+            if previous_confirm_d <= -MARGIN and confirm_d >= MARGIN:
+                progress = -previous_confirm_d / (confirm_d - previous_confirm_d)
+                intersection = (previous[0] + progress * (foot[0]-previous[0]),
+                                previous[1] + progress * (foot[1]-previous[1]))
+                crossed_confirmation = 0 <= segment_position(self.confirmation, intersection) <= 1
         approaching = (-.10 <= entry_d <= -MARGIN
                        and .02 <= lateral_start <= .98)
+        late_entry = (previous is None and inside and entry_d >= MARGIN
+                      and confirm_d <= -MARGIN and entry_d <= -confirm_d)
 
         if not state.armed:
-            if approaching:
+            # Sparse inference can skip the narrow approach band entirely.
+            # A tracked crossing from the entry side is enough to arm it.
+            if approaching or crossed_entry or late_entry:
                 state.armed = True
-            return False
+                if late_entry:
+                    state.crossed = True
+            else:
+                return False
 
         if entry_d < -MARGIN and state.crossed:
             state.crossed = False  # Retornou antes da confirmação.
             return False
 
         if not state.crossed:
-            if inside and entry_d >= MARGIN:
+            if (inside and entry_d >= MARGIN) or crossed_entry:
                 state.crossed = True
-            return False
+            else:
+                return False
 
         if (entry_d >= MARGIN and confirm_d >= MARGIN
-                and confirm_d <= .05 and -.05 <= lateral_end <= 1.05):
+                and (confirm_d <= .05 or crossed_confirmation
+                     or (crossed_entry and confirm_d <= .15))
+                and -.05 <= lateral_end <= 1.05):
             state.counted = True
             return True
 

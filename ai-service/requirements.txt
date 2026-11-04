@@ -11,7 +11,7 @@ aiosqlite>=0.20.0
 alembic>=1.13.0
 
 # Computer Vision & AI
-ultralytics>=8.4.0
+ultralytics[export-openvino]==8.4.201
 opencv-python-headless>=4.9.0
 supervision>=0.19.0,<0.31.0
 numpy>=1.26.0

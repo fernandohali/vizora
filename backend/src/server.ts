@@ -11,31 +11,14 @@ initWebSocket(server, config.corsOrigins);
 
 async function initDatabase() {
   try {
-    const cameraCount = await prisma.camera.count();
-    if (cameraCount === 0) {
-      console.log('[UEFlux IA Backend] Cadastrando câmeras padrão no banco...');
-      await prisma.camera.createMany({
-        data: [
-          {
-            id: 'cam-portao-principal',
-            name: 'Portão Principal - Entrada Sul',
-            location: 'Acesso sul · Entrada principal',
-            rtspUrl: 'rtsp://mediamtx:8554/cam-portao-principal',
-            status: 'ONLINE',
-            enabled: true,
-          },
-          {
-            id: 'cam-pavilhao-central',
-            name: 'Pavilhão Central - Acesso 01',
-            location: 'Acesso ao pavilhão',
-            rtspUrl: 'rtsp://mediamtx:8554/cam-auditorio',
-            status: 'ONLINE',
-            enabled: true,
-          },
-        ],
-      });
-      console.log('[UEFlux IA Backend] Câmeras padrão cadastradas com sucesso.');
-    }
+    await prisma.camera.createMany({
+      data: [
+        { id: 'cam-porta-1', name: 'Porta 1', location: 'IP 10.1.1.128', rtspUrl: '', enabled: false, status: 'OFFLINE' },
+        { id: 'cam-porta-2', name: 'Porta 2', location: 'IP 10.1.1.131', rtspUrl: '', enabled: false, status: 'OFFLINE' },
+        { id: 'cam-porta-3', name: 'Porta 3', location: 'IP 10.1.1.130', rtspUrl: '', enabled: false, status: 'OFFLINE' },
+      ],
+      skipDuplicates: true,
+    });
   } catch (error) {
     console.warn('[UEFlux IA Backend] Aviso ao inicializar câmeras no banco:', error);
   }

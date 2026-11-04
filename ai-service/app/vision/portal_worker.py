@@ -1,18 +1,90 @@
 """Portal direcional: acompanha pés das pessoas, exige cruzamento e confirmação."""
 import threading
 import time
+import os
+from collections import deque
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlparse
 
 import cv2
 import numpy as np
 import requests
+import torch
 from ultralytics import YOLO
 import supervision as sv
 from app.vision.portal_counter import (DirectionalGate, DEFAULT_ENTRY, DEFAULT_CONFIRM,
                                        within_quad, signed_distance, midpoint, segment_position)
 
 DEFAULT_ROI = [[0.408, 0.78], [0.569, 0.78], [0.513, 0.47], [0.443, 0.47]]
+torch.set_num_threads(max(1, int(os.getenv("UEFLUX_TORCH_THREADS", "2"))))
+cv2.setNumThreads(1)
+
+
+def limit_openvino_threads(model, model_path):
+    """Keep concurrent camera models from each claiming the entire CPU."""
+    if not model_path.endswith("_openvino_model"):
+        return
+    try:
+        backend = model.predictor.model.backend
+        core = backend.compile_model.func.__self__
+        core.set_property("CPU", {"INFERENCE_NUM_THREADS": int(os.getenv("UEFLUX_OV_THREADS", "2"))})
+        xml = next(Path(model_path).glob("*.xml"))
+        ir = core.read_model(model=str(xml), weights=str(xml.with_suffix(".bin")))
+        backend.ov_compiled_model = backend.compile_model(ir)
+    except Exception as exc:
+        print(f"OpenVINO thread limit unavailable: {type(exc).__name__}")
+
+
+class LatestFrameCapture:
+    """Continuously decode RTSP and keep only the newest frame for inference."""
+
+    def __init__(self, url):
+        self.capture = cv2.VideoCapture(url)
+        if not self.capture.isOpened():
+            raise RuntimeError("Não foi possível abrir o fluxo de vídeo")
+        self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self.condition = threading.Condition()
+        self.frame = None
+        self.sequence = 0
+        self.running = True
+        self.failed = False
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+
+    def _read(self):
+        failures = 0
+        while self.running:
+            success, frame = self.capture.read()
+            if not success:
+                failures += 1
+                if failures > 20:
+                    break
+                time.sleep(.03)
+                continue
+            failures = 0
+            with self.condition:
+                self.frame = frame
+                self.sequence += 1
+                self.condition.notify_all()
+        with self.condition:
+            self.failed = True
+            self.condition.notify_all()
+
+    def latest(self, previous_sequence, timeout=2):
+        with self.condition:
+            self.condition.wait_for(
+                lambda: self.sequence != previous_sequence or self.failed or not self.running,
+                timeout=timeout,
+            )
+            return self.frame, self.sequence, self.failed
+
+    def close(self):
+        self.running = False
+        with self.condition:
+            self.condition.notify_all()
+        self.thread.join(timeout=1)
+        self.capture.release()
 
 
 def is_inside(point, polygon):
@@ -26,8 +98,9 @@ class PortalWorker:
         self.camera_id = camera_id
         self.source = source
         self.backend_url = backend_url
-        self.model_name = model
+        self.model_name = os.getenv("UEFLUX_PERSON_MODEL") or model
         self.confidence = confidence
+        self.inference_size = max(320, int(os.getenv("UEFLUX_INFERENCE_SIZE", "512")))
         self.roi = roi or DEFAULT_ROI
         self.entry_y = entry_y
         self.confirm_y = confirm_y
@@ -35,13 +108,17 @@ class PortalWorker:
         self.status = "idle"
         self.error = None
         self.entries = 0
+        self.exits = 0
         self.people_visible = 0
         self.frame = None
         self.frame_index = 0
+        self.frame_times = deque(maxlen=30)
         self.lock = threading.Lock()
         self.geometry_lock = threading.RLock()
         self.gate = DirectionalGate(entry=entry_line or DEFAULT_ENTRY,
                                     confirmation=confirmation_line or DEFAULT_CONFIRM)
+        self.reverse_gate = DirectionalGate(entry=confirmation_line or DEFAULT_CONFIRM,
+                                            confirmation=entry_line or DEFAULT_ENTRY)
         self.armed = 0
         self.crossed = 0
         self.thread = None
@@ -68,11 +145,18 @@ class PortalWorker:
             geometry = self.geometry()
             armed = self.armed
             crossed = self.crossed
+        with self.lock:
+            frame_index = self.frame_index
+            times = tuple(self.frame_times)
+        fps = (len(times) - 1) / (times[-1] - times[0]) if self.is_running and len(times) > 1 and times[-1] > times[0] else 0
         return {"camera_id": self.camera_id, "running": self.is_running,
                 "status": self.status, "error": self.error,
-                "entries": self.entries, "people_visible": self.people_visible,
+                "entries": self.entries, "exits": self.exits,
+                "passages": self.entries + self.exits,
+                "people_visible": self.people_visible,
                 "armed": armed, "crossed": crossed,
-                "geometry": geometry, "processed_frames": self.frame_index}
+                "geometry": geometry, "processed_frames": frame_index,
+                "fps": round(fps, 1), "model": os.path.basename(self.model_name.rstrip("/"))}
 
     def geometry(self):
         return {
@@ -83,8 +167,10 @@ class PortalWorker:
     def update_geometry(self, entry_line, confirmation_line):
         # Reconstructs the gate and clears per-track stages, preserving session totals.
         updated = DirectionalGate(entry=entry_line, confirmation=confirmation_line)
+        reverse = DirectionalGate(entry=confirmation_line, confirmation=entry_line)
         with self.geometry_lock:
             self.gate = updated
+            self.reverse_gate = reverse
             self.armed = 0
             self.crossed = 0
             return self.geometry()
@@ -113,9 +199,9 @@ class PortalWorker:
             return src
         raise ValueError("Fonte inválida: use YouTube, RTSP, HTTP(S) ou arquivo file://")
 
-    def _publish_event(self, tracker_id):
+    def _publish_event(self, tracker_id, event_type):
         payload = {"cameraId": self.camera_id, "trackerId": int(tracker_id),
-                   "eventType": "ENTRY", "confidence": self.confidence,
+                   "eventType": event_type, "confidence": self.confidence,
                    "timestamp": datetime.now(timezone.utc).isoformat()}
         try:
             response = requests.post(self.backend_url, json=payload, timeout=3)
@@ -124,42 +210,43 @@ class PortalWorker:
             self.error = "Evento não persistido: " + str(exc)
 
     def _loop(self):
-        cap = None
+        reader = None
         try:
             model = YOLO(self.model_name)
             tracker = sv.ByteTrack()
-            failures = 0
+            last_sequence = 0
+            model_tuned = False
             while self.is_running:
-                if cap is None or not cap.isOpened():
+                if reader is None:
                     self.status = "connecting"
                     url = self._resolve_source()
-                    cap = cv2.VideoCapture(url)
-                    if not cap.isOpened():
-                        raise RuntimeError("Não foi possível abrir o fluxo de vídeo")
-                    failures = 0
+                    reader = LatestFrameCapture(url)
+                    last_sequence = 0
                     self.status = "processing"
                     self.error = None
 
-                success, img = cap.read()
-                if not success:
-                    failures += 1
-                    if failures > 20:
-                        cap.release()
-                        cap = None
-                        time.sleep(2)
-                    else:
-                        time.sleep(0.08)
+                img, sequence, failed = reader.latest(last_sequence)
+                if sequence == last_sequence:
+                    if failed:
+                        reader.close()
+                        reader = None
+                        time.sleep(1)
                     continue
-                failures = 0
+                last_sequence = sequence
                 height, width = img.shape[:2]
-                detections = sv.Detections.from_ultralytics(
-                    model(img, classes=[0], conf=self.confidence, verbose=False)[0])
+                result = model(img, classes=[0], conf=self.confidence,
+                               imgsz=self.inference_size, verbose=False)[0]
+                if not model_tuned:
+                    limit_openvino_threads(model, self.model_name)
+                    model_tuned = True
+                detections = sv.Detections.from_ultralytics(result)
                 tracked = tracker.update_with_detections(detections)
                 visible = 0
                 active_ids = set()
                 events_to_publish = []
                 with self.geometry_lock:
                     gate = self.gate
+                    reverse_gate = self.reverse_gate
                     for box, _, conf, _, tracker_id, _ in tracked:
                         if tracker_id is None:
                             continue
@@ -172,9 +259,13 @@ class PortalWorker:
                         lateral = segment_position(gate.entry, foot)
                         approaching = (-.1 <= start_distance < 0 and 0 <= lateral <= 1)
                         counted = gate.update(tracker_id, foot, self.frame_index)
+                        reverse_counted = reverse_gate.update(tracker_id, foot, self.frame_index)
                         if counted:
                             self.entries += 1
-                            events_to_publish.append(tracker_id)
+                            events_to_publish.append((tracker_id, "ENTRY"))
+                        if reverse_counted:
+                            self.exits += 1
+                            events_to_publish.append((tracker_id, "EXIT"))
                         if inside:
                             visible += 1
                         if not (inside or approaching):
@@ -187,32 +278,34 @@ class PortalWorker:
                                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
 
                     gate.expire(self.frame_index)
+                    reverse_gate.expire(self.frame_index)
                     counts = gate.counts(active_ids)
                     self.armed = counts["armed"]
                     self.crossed = counts["crossed"]
 
-                for tracker_id in events_to_publish:
-                    self._publish_event(tracker_id)
+                for tracker_id, event_type in events_to_publish:
+                    self._publish_event(tracker_id, event_type)
 
                 # Geometry lines and direction arrow are drawn in the React SVG overlay,
                 # so the operator can drag them without restarting video capture.
-                cv2.rectangle(img, (8, 8), (310, 74), (8, 17, 27), -1)
-                cv2.putText(img, f"ENTRADAS: {self.entries}  NA ROI: {visible}", (17, 34),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.65, (90, 220, 170), 2)
-                cv2.putText(img, "ENTRADA DIRECIONAL | RETORNO IGNORADO", (17, 58),
+                cv2.rectangle(img, (8, 8), (390, 74), (8, 17, 27), -1)
+                cv2.putText(img, f"PASSAGENS: {self.entries + self.exits}  ENTRADAS: {self.entries}  SAIDAS: {self.exits}", (17, 34),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.52, (90, 220, 170), 2)
+                cv2.putText(img, "VERDE > LARANJA: ENTRADA | INVERSO: SAIDA", (17, 58),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 233, 238), 1)
                 ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 78])
                 if ok:
                     with self.lock:
                         self.frame = jpg.tobytes()
                         self.frame_index += 1
+                        self.frame_times.append(time.monotonic())
                         self.people_visible = visible
         except Exception as exc:
             self.status = "error"
             self.error = str(exc)
         finally:
-            if cap is not None:
-                cap.release()
+            if reader is not None:
+                reader.close()
             self.is_running = False
             if self.status != "error":
                 self.status = "stopped"

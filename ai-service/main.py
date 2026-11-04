@@ -16,10 +16,15 @@ from app.vision.portal_counter import validate_lines, DEFAULT_ENTRY, DEFAULT_CON
 app = FastAPI(title="UEFlux IA - Monitoramento do Portal", version="1.1.0")
 app.add_middleware(CORSMiddleware,
                    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(","),
-                   allow_methods=["GET", "POST"], allow_headers=["*"])
+                   allow_methods=["GET", "POST", "PUT"], allow_headers=["*"])
 
 active_workers: Dict[str, CameraStreamWorker] = {}
 portal_workers: Dict[str, PortalWorker] = {}
+PORTAL_SOURCE_ENV = {
+    "cam-porta-1": "PORTA_1_RTSP_URL",
+    "cam-porta-2": "PORTA_2_RTSP_URL",
+    "cam-porta-3": "PORTA_3_RTSP_URL",
+}
 
 
 class CameraStartRequest(BaseModel):
@@ -54,12 +59,12 @@ class CameraStartRequest(BaseModel):
 
 class PortalRequest(BaseModel):
     camera_id: str = Field(min_length=1, max_length=64)
-    source: str = Field(min_length=5)
+    source: Optional[str] = None
     roi: List[List[float]] = Field(default_factory=lambda: [[.408,.78],[.569,.78],[.513,.47],[.443,.47]])
     entry_y: float = Field(default=.78, ge=0, le=1)
     confirm_y: float = Field(default=.71, ge=0, le=1)
     model_name: str = "yolo26n.pt"
-    confidence: float = Field(default=.38, ge=.1, le=.95)
+    confidence: float = Field(default=.30, ge=.1, le=.95)
     entry_line: Optional[List[List[float]]] = None
     confirmation_line: Optional[List[List[float]]] = None
 
@@ -97,6 +102,11 @@ def health():
 @app.get("/cameras")
 def list_cameras():
     return [worker.metrics() for worker in portal_workers.values()]
+
+
+@app.get("/portal/configured-sources")
+def configured_portal_sources():
+    return {camera_id: bool(os.getenv(env_name)) for camera_id, env_name in PORTAL_SOURCE_ENV.items()}
 
 
 @app.post("/cameras/start")
@@ -141,16 +151,23 @@ def stop_camera(camera_id: str):
 
 @app.post("/portal/start")
 def portal_start(req: PortalRequest):
-    parsed = urlparse(req.source)
+    source = req.source or os.getenv(PORTAL_SOURCE_ENV.get(req.camera_id, ""), "")
+    parsed = urlparse(source)
     if parsed.scheme not in ("rtsp", "rtmp", "http", "https", "file"):
-        raise HTTPException(400, "Fonte deve ser uma URL válida")
+        raise HTTPException(400, "Fonte de vídeo não configurada para esta câmera")
     if len(req.roi) < 3 or any(len(p) != 2 or any(not 0 <= c <= 1 for c in p) for p in req.roi):
         raise HTTPException(400, "ROI deve ser um polígono normalizado em [0,1]")
     old = portal_workers.get(req.camera_id)
+    if old and old.is_running:
+        if req.entry_line is not None and old.geometry() != {
+            "entry_line": req.entry_line, "confirmation_line": req.confirmation_line
+        }:
+            old.update_geometry(req.entry_line, req.confirmation_line)
+        return old.metrics()
     if old:
         old.stop()
     worker = PortalWorker(
-        camera_id=req.camera_id, source=req.source,
+        camera_id=req.camera_id, source=source,
         backend_url=os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events"),
         model=req.model_name, confidence=req.confidence,
         roi=req.roi, entry_y=req.entry_y, confirm_y=req.confirm_y,

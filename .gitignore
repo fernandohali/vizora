@@ -25,6 +25,7 @@ logs/
 *.log
 
 # Frontend dependencies and builds
+ai-service/models/
 node_modules/
 dist/
 build/

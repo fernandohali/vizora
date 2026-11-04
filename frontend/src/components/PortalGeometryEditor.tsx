@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import './PortalGeometryEditor.css';
 
 export type Point = [number, number];
@@ -47,6 +47,17 @@ type Props = {
 
 export function PortalGeometryEditor({ geometry, onChange, editing }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const [size, setSize] = useState({ width: 1000, height: 1000 });
+  useEffect(() => {
+    const element = svgRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      const { width, height } = element.getBoundingClientRect();
+      if (width && height) setSize({ width, height });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   const drag = useRef<{
     line: keyof PortalGeometry;
     endpoint: number | null;
@@ -99,8 +110,8 @@ export function PortalGeometryEditor({ geometry, onChange, editing }: Props) {
   const confirm = geometry.confirmation_line.map(scale) as Line;
   const center = (line: Line): Point => [(line[0][0]+line[1][0])/2, (line[0][1]+line[1][1])/2];
   const a = center(entry), b = center(confirm);
-  const size = Math.hypot(b[0]-a[0], b[1]-a[1]) || 1;
-  const arrow: Point = [a[0]+(b[0]-a[0])/size*Math.min(115,size*.75),a[1]+(b[1]-a[1])/size*Math.min(115,size*.75)];
+  const distance = Math.hypot(b[0]-a[0], b[1]-a[1]) || 1;
+  const arrow: Point = [a[0]+(b[0]-a[0])/distance*Math.min(115,distance*.75),a[1]+(b[1]-a[1])/distance*Math.min(115,distance*.75)];
   const lineItem = (key: keyof PortalGeometry, line: Line, color: string) =>
     <g key={key}>
       <line x1={line[0][0]} y1={line[0][1]} x2={line[1][0]} y2={line[1][1]}
@@ -110,10 +121,12 @@ export function PortalGeometryEditor({ geometry, onChange, editing }: Props) {
           stroke="transparent" strokeWidth={24} vectorEffect="non-scaling-stroke"
           className="portal-drag-line" onPointerDown={event => beginDrag(event, key, null)}/>
         {line.map((point, index) =>
-          <circle key={index} cx={point[0]} cy={point[1]} r={22}
-            stroke={color} strokeWidth={3} vectorEffect="non-scaling-stroke"
-            fill="#081624" className="portal-drag-handle"
-            onPointerDown={event => beginDrag(event, key, index)}/>)}
+          <g key={index} onPointerDown={event => beginDrag(event, key, index)} className="portal-drag-handle">
+            <ellipse cx={point[0]} cy={point[1]} rx={11 * 1000 / size.width} ry={11 * 1000 / size.height}
+              stroke={color} strokeWidth={3} vectorEffect="non-scaling-stroke" fill="#081624" />
+            <ellipse cx={point[0]} cy={point[1]} rx={22 * 1000 / size.width} ry={22 * 1000 / size.height}
+              fill="transparent" />
+          </g>)}
       </>}
     </g>;
 
@@ -128,13 +141,9 @@ export function PortalGeometryEditor({ geometry, onChange, editing }: Props) {
       <polygon points={[entry[0],entry[1],confirm[1],confirm[0]].map(p=>p.join(',')).join(' ')}
         fill="#2ba3ca" fillOpacity=".12" stroke="#5cc6e6" strokeOpacity=".4" strokeWidth={1}
         vectorEffect="non-scaling-stroke"/>
-      <text x={confirm[0][0]} y={confirm[0][1]-22} fill="#f6c768"
-        fontSize="25" fontWeight="700">CONFIRMAÇÃO</text>
-      <text x={entry[0][0]} y={entry[0][1]+32} fill="#70e9b6"
-        fontSize="25" fontWeight="700">ENTRADA</text>
     </>}
     {lineItem('entry_line', entry, '#5ce6a5')}
-    {editing && lineItem('confirmation_line', confirm, '#f8be63')}
+    {lineItem('confirmation_line', confirm, '#f8be63')}
     <line x1={a[0]} y1={a[1]-12} x2={arrow[0]} y2={arrow[1]}
       stroke="#f76f69" strokeWidth="3" vectorEffect="non-scaling-stroke"
       markerEnd="url(#portal-direction-arrow)" pointerEvents="none"/>
