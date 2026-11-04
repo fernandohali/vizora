@@ -101,8 +101,8 @@ class DirectionalGate:
                 state.crossed = True
             return False
 
-        if (entry_d >= MARGIN and confirm_d >= -MARGIN
-                and confirm_d <= .04 and -.05 <= lateral_end <= 1.05):
+        if (entry_d >= MARGIN and confirm_d >= -.05
+                and confirm_d <= -MARGIN and -.05 <= lateral_end <= 1.05):
             state.counted = True
             return True
 
