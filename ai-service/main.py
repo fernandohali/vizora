@@ -36,7 +36,7 @@ class CameraStartRequest(BaseModel):
     confirmation_line: Optional[List[List[float]]] = None
     roi: Optional[List[List[float]]] = None
     entry_from_side: int = 1
-    model_name: Optional[str] = "yolo26n.pt"
+    model_name: Optional[str] = "yolo11n-seg.pt"
     confidence: Optional[float] = 0.40
     save_snapshots: Optional[bool] = True
 
@@ -63,7 +63,7 @@ class PortalRequest(BaseModel):
     roi: List[List[float]] = Field(default_factory=lambda: [[.408,.78],[.569,.78],[.513,.47],[.443,.47]])
     entry_y: float = Field(default=.78, ge=0, le=1)
     confirm_y: float = Field(default=.71, ge=0, le=1)
-    model_name: str = "yolo26n.pt"
+    model_name: str = "yolo11n-seg.pt"
     confidence: float = Field(default=.30, ge=.1, le=.95)
     entry_line: Optional[List[List[float]]] = None
     confirmation_line: Optional[List[List[float]]] = None
@@ -121,7 +121,7 @@ def start_camera(req: CameraStartRequest):
         line_end=tuple(req.line_end) if req.line_end else (1, 0),
         node_backend_url=os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events"),
         snapshots_dir=os.getenv("SNAPSHOTS_DIR", "../data/snapshots"),
-        model_name=req.model_name or os.getenv("YOLO_MODEL", "yolo26n.pt"),
+        model_name=req.model_name or os.getenv("YOLO_MODEL", "yolo11n-seg.pt"),
         confidence=req.confidence or .40,
         save_snapshots=req.save_snapshots if req.save_snapshots is not None else True,
         entry_line=req.entry_line,
@@ -134,7 +134,7 @@ def start_camera(req: CameraStartRequest):
     return {
         "status": "started",
         "camera_id": req.camera_id,
-        "model": req.model_name or os.getenv("YOLO_MODEL", "yolo26n.pt"),
+        "model": req.model_name or os.getenv("YOLO_MODEL", "yolo11n-seg.pt"),
         "counting_mode": "confirmed_directional_entry" if req.entry_line else "legacy_line",
     }
 

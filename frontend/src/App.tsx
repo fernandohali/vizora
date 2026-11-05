@@ -10,8 +10,8 @@ import {
   Signal, Users, Video, Wifi, WifiOff,
 } from 'lucide-react';
 
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:4000';
-const AI_URL = import.meta.env.VITE_AI_URL ?? 'http://localhost:8000';
+const API_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:4000`;
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
 const FlowCompositionChart = lazy(() => import('./components/FlowCompositionChart'));
 
 type Stats = {

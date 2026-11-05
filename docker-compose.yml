@@ -44,7 +44,7 @@ services:
       PORT: 4000
       DATABASE_URL: "postgresql://postgres:postgrespassword@postgres:5432/ueflux_db?schema=public"
       AI_SERVICE_URL: "http://ai-service:8000"
-      CORS_ORIGINS: "http://localhost:3000,http://localhost:5173"
+      CORS_ORIGINS: "http://localhost:3000,http://localhost:5173,http://10.8.113.82:3000"
       SNAPSHOTS_DIR: "/app/snapshots"
     volumes:
       - ./data/snapshots:/app/snapshots
@@ -52,7 +52,7 @@ services:
       postgres:
         condition: service_healthy
 
-  # 4. Motor de IA e Visão Computacional (Python + YOLO26/v8 + ByteTrack + LineZone)
+  # 4. Motor de IA e Visão Computacional (Python + YOLO11-seg + ByteTrack + DirectionalGate)
   ai-service:
     build:
       context: ./ai-service
@@ -64,9 +64,10 @@ services:
     environment:
       NODE_BACKEND_URL: "http://backend:4000/api/events"
       SNAPSHOTS_DIR: "/app/data/snapshots"
+      CORS_ORIGINS: "http://localhost:3000,http://localhost:5173,http://10.8.113.82:3000"
       UEFLUX_TORCH_THREADS: "2"
       UEFLUX_INFERENCE_SIZE: "384"
-      UEFLUX_PERSON_MODEL: "/app/yolo26s_openvino_model"
+      UEFLUX_PERSON_MODEL: "/app/yolo11n-seg_openvino_model"
       UEFLUX_OV_THREADS: "2"
       PORTA_1_RTSP_URL: "${PORTA_1_RTSP_URL:-}"
       PORTA_2_RTSP_URL: "${PORTA_2_RTSP_URL:-}"

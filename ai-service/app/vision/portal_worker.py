@@ -92,15 +92,15 @@ def is_inside(point, polygon):
 
 
 class PortalWorker:
-    def __init__(self, camera_id, source, backend_url, model="yolov8n.pt",
-                 confidence=0.38, roi=None, entry_y=0.78, confirm_y=0.71,
+    def __init__(self, camera_id, source, backend_url, model="yolo11n-seg.pt",
+                 confidence=0.35, roi=None, entry_y=0.78, confirm_y=0.71,
                  entry_line=None, confirmation_line=None):
         self.camera_id = camera_id
         self.source = source
         self.backend_url = backend_url
         self.model_name = os.getenv("UEFLUX_PERSON_MODEL") or model
         self.confidence = confidence
-        self.inference_size = max(320, int(os.getenv("UEFLUX_INFERENCE_SIZE", "512")))
+        self.inference_size = max(320, int(os.getenv("UEFLUX_INFERENCE_SIZE", "384")))
         self.roi = roi or DEFAULT_ROI
         self.entry_y = entry_y
         self.confirm_y = confirm_y
@@ -216,6 +216,15 @@ class PortalWorker:
             tracker = sv.ByteTrack()
             last_sequence = 0
             model_tuned = False
+            mask_annotator = sv.MaskAnnotator(color_lookup=sv.ColorLookup.TRACK, opacity=0.38)
+            poly_annotator = sv.PolygonAnnotator(color_lookup=sv.ColorLookup.TRACK, thickness=2)
+            box_annotator = sv.BoxAnnotator(color_lookup=sv.ColorLookup.TRACK, thickness=2)
+            label_annotator = sv.LabelAnnotator(
+                color_lookup=sv.ColorLookup.TRACK,
+                text_scale=0.45,
+                text_padding=4,
+                border_radius=4,
+            )
             while self.is_running:
                 if reader is None:
                     self.status = "connecting"
@@ -241,18 +250,35 @@ class PortalWorker:
                     model_tuned = True
                 detections = sv.Detections.from_ultralytics(result)
                 tracked = tracker.update_with_detections(detections)
-                visible = 0
+
+                # Filter out unassigned tracks
+                if tracked.tracker_id is not None and len(tracked.tracker_id) > 0:
+                    valid_mask = np.array([tid is not None for tid in tracked.tracker_id])
+                    tracked = tracked[valid_mask]
+
                 active_ids = set()
                 events_to_publish = []
+                labels = []
+                feet_to_draw = []
                 with self.geometry_lock:
                     gate = self.gate
                     reverse_gate = self.reverse_gate
-                    for box, _, conf, _, tracker_id, _ in tracked:
+                    for box, mask, conf, _, tracker_id, _ in tracked:
                         if tracker_id is None:
                             continue
                         tracker_id = int(tracker_id)
                         x1, y1, x2, y2 = [int(v) for v in box]
-                        foot = ((x1 + x2) / (2 * width), y2 / height)
+
+                        # Instance mask bottom center for precise stance/foot contact
+                        if mask is not None and mask.any():
+                            ys, xs = np.where(mask)
+                            y_max = float(ys.max())
+                            bottom_xs = xs[ys >= y_max - 4]
+                            x_center = float(np.mean(bottom_xs)) if len(bottom_xs) > 0 else (x1 + x2) / 2
+                            foot = (x_center / width, y_max / height)
+                        else:
+                            foot = ((x1 + x2) / (2 * width), y2 / height)
+
                         active_ids.add(tracker_id)
                         inside = within_quad(foot, gate.quad)
                         start_distance = signed_distance(gate.entry, foot, midpoint(gate.confirmation))
@@ -266,16 +292,19 @@ class PortalWorker:
                         if reverse_counted:
                             self.exits += 1
                             events_to_publish.append((tracker_id, "EXIT"))
-                        if inside:
-                            visible += 1
-                        if not (inside or approaching):
-                            continue
-                        state = gate.tracks[tracker_id]
-                        color = (80, 211, 158) if state.counted else (0, 190, 255)
-                        cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
-                        cv2.circle(img, (int(foot[0]*width), int(foot[1]*height)), 4, color, -1)
-                        cv2.putText(img, f"ID {tracker_id}", (x1, max(16, y1-8)),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+
+                        state = gate.tracks.get(tracker_id)
+                        is_counted = state.counted if state else False
+
+                        tag = f"Pessoa #{tracker_id}"
+                        if is_counted:
+                            tag += " [OK]"
+                        elif inside:
+                            tag += " [PORTAL]"
+                        labels.append(tag)
+
+                        foot_color = (80, 211, 158) if is_counted else ((0, 190, 255) if (inside or approaching) else (180, 180, 180))
+                        feet_to_draw.append(((int(foot[0] * width), int(foot[1] * height)), foot_color))
 
                     gate.expire(self.frame_index)
                     reverse_gate.expire(self.frame_index)
@@ -286,12 +315,25 @@ class PortalWorker:
                 for tracker_id, event_type in events_to_publish:
                     self._publish_event(tracker_id, event_type)
 
+                # Draw instance segmentation masks, outlines, and label tags
+                if len(tracked) > 0:
+                    if tracked.mask is not None and len(tracked.mask) > 0:
+                        img = mask_annotator.annotate(scene=img, detections=tracked)
+                        img = poly_annotator.annotate(scene=img, detections=tracked)
+                    else:
+                        img = box_annotator.annotate(scene=img, detections=tracked)
+                    img = label_annotator.annotate(scene=img, detections=tracked, labels=labels)
+
+                    for pt, col in feet_to_draw:
+                        cv2.circle(img, pt, 4, col, -1)
+                        cv2.circle(img, pt, 5, (20, 20, 20), 1)
+
                 # Geometry lines and direction arrow are drawn in the React SVG overlay,
                 # so the operator can drag them without restarting video capture.
-                cv2.rectangle(img, (8, 8), (390, 74), (8, 17, 27), -1)
+                cv2.rectangle(img, (8, 8), (420, 74), (8, 17, 27), -1)
                 cv2.putText(img, f"PASSAGENS: {self.entries + self.exits}  ENTRADAS: {self.entries}  SAIDAS: {self.exits}", (17, 34),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.52, (90, 220, 170), 2)
-                cv2.putText(img, "VERDE > LARANJA: ENTRADA | INVERSO: SAIDA", (17, 58),
+                cv2.putText(img, f"SEGMENTACAO YOLO11  |  DETECTADAS: {len(active_ids)}", (17, 58),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 233, 238), 1)
                 ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 78])
                 if ok:
@@ -299,7 +341,7 @@ class PortalWorker:
                         self.frame = jpg.tobytes()
                         self.frame_index += 1
                         self.frame_times.append(time.monotonic())
-                        self.people_visible = visible
+                        self.people_visible = len(active_ids)
         except Exception as exc:
             self.status = "error"
             self.error = str(exc)

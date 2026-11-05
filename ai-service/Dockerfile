@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 # Export the stronger person detector once, so startup never downloads a model.
-RUN python -c "from ultralytics import YOLO; YOLO('yolo26s.pt').export(format='openvino', imgsz=384, device='cpu')"
+RUN python -c "from ultralytics import YOLO; YOLO('yolo11n-seg.pt').export(format='openvino', imgsz=384, device='cpu')"
 
 EXPOSE 8000
 

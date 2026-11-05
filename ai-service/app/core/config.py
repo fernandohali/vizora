@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     SNAPSHOTS_DIR: str = "./data/snapshots"
     ENABLE_SNAPSHOTS: bool = True
 
-    YOLO_MODEL: str = "yolo26n.pt"
+    YOLO_MODEL: str = "yolo11n-seg.pt"
     DETECTION_CONFIDENCE: float = 0.45
     TRACKER_TYPE: str = "bytetrack"
     DEVICE: str = "cpu"

@@ -24,7 +24,7 @@ class CameraStreamWorker:
         line_end: Tuple[int, int] = (1, 0),
         node_backend_url: str = "http://localhost:4000/api/events",
         snapshots_dir: str = "./data/snapshots",
-        model_name: str = "yolo26n.pt",
+        model_name: str = "yolo11n-seg.pt",
         confidence: float = 0.40,
         save_snapshots: bool = True,
         entry_line: Optional[Sequence[Sequence[float]]] = None,
@@ -156,9 +156,18 @@ class CameraStreamWorker:
             if self.directional_counter is not None:
                 self.directional_counter.advance_frame()
                 if tracked.tracker_id is not None:
-                    for box, track_id in zip(tracked.xyxy, tracked.tracker_id):
+                    for box, mask, conf, _, track_id, _ in tracked:
+                        if track_id is None:
+                            continue
                         x1, y1, x2, y2 = map(int, box)
-                        foot = ((x1 + x2) // 2, y2)
+                        if mask is not None and mask.any():
+                            ys, xs = np.where(mask)
+                            y_max = int(ys.max())
+                            bottom_xs = xs[ys >= y_max - 4]
+                            x_center = int(np.mean(bottom_xs)) if len(bottom_xs) > 0 else (x1 + x2) // 2
+                            foot = (x_center, y_max)
+                        else:
+                            foot = ((x1 + x2) // 2, y2)
                         if self.directional_counter.update(int(track_id), foot):
                             snapshot = self._save_snapshot(frame, "ENTRY", int(track_id)) if self.save_snapshots else None
                             self._dispatch_event("ENTRY", int(track_id), snapshot)

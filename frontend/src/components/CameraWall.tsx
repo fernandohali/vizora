@@ -18,7 +18,7 @@ import {
 import { PORTAL_CAMERAS } from './portalCameras';
 import { PortalMonitor } from './PortalMonitor';
 
-const AI_URL = import.meta.env.VITE_AI_URL ?? 'http://localhost:8000';
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
 
 type CameraInfo = { id: string; name: string; location?: string; status?: string; enabled?: boolean };
 type CamStatus = { camera_id: string; running: boolean; status: string; people_visible: number; entries: number; exits: number; passages?: number };

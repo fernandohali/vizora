@@ -4,7 +4,7 @@ import { DEFAULT_GEOMETRY, PortalGeometryEditor, validateGeometry, type PortalGe
 import { PORTAL_CAMERAS } from './portalCameras';
 import './PortalMonitor.css';
 
-const AI_URL = import.meta.env.VITE_AI_URL ?? 'http://localhost:8000';
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
 const KEY_PREFIX = 'ueflux-portal-geometry-v1-';
 const INITIAL_CAMERA = PORTAL_CAMERAS[0].id;
 
@@ -210,7 +210,7 @@ export function PortalMonitor() {
           <button type="button" onClick={() => void start()} disabled={running || busy || !hasSource || (editing && Boolean(geometryError))}><Play size={14} /> Iniciar teste</button>
           <button type="button" onClick={() => void stop()} disabled={!running || busy}><Square size={14} /> Parar</button>
         </div>
-        <div className="portal-runtime">Estado: <strong>{status?.status ?? 'aguardando'}</strong><span>·</span> Velocidade: <strong>{status?.fps ?? 0} fps</strong><span>·</span> Modelo: <strong>{status?.model?.includes('yolo26s') ? 'YOLO26s · OpenVINO' : 'YOLO26n'}</strong><span>·</span> Quadros: <strong>{status?.processed_frames ?? 0}</strong></div>
+        <div className="portal-runtime">Estado: <strong>{status?.status ?? 'aguardando'}</strong><span>·</span> Velocidade: <strong>{status?.fps ?? 0} fps</strong><span>·</span> Modelo: <strong>{status?.model ? (status.model.includes('openvino') ? `${status.model.replace('_openvino_model', '')} · OpenVINO` : status.model) : 'YOLO11-seg'}</strong><span>·</span> Quadros: <strong>{status?.processed_frames ?? 0}</strong></div>
         {status?.error && !error && <p className="portal-error" role="alert">{status.error}</p>}
         <p className="portal-help">As linhas são salvas neste navegador por câmera. Com o teste ativo, Aplicar atualiza a contagem imediatamente.</p>
       </div>
