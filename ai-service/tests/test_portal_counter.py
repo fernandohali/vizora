@@ -76,6 +76,24 @@ class TestDirectionalGate(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_lines(DEFAULT_ENTRY, [[.54,.70],[.43,.70]])
 
+    def test_three_people_entering_side_by_side(self):
+        # 3 people entering together: left, center, right
+        p_left = [(.38, .84), (.38, .74), (.38, .66)]
+        p_mid = [(.48, .84), (.48, .74), (.48, .66)]
+        p_right = [(.58, .84), (.58, .74), (.58, .66)]
+        self.assertEqual(sum(self.path(31, p_left)), 1)
+        self.assertEqual(sum(self.path(32, p_mid)), 1)
+        self.assertEqual(sum(self.path(33, p_right)), 1)
+
+    def test_three_people_entering_with_doormat_spawn(self):
+        # 3 people where 2 appear on the doorway mat due to initial occlusion
+        p1 = [(.48, .84), (.48, .75), (.48, .67)]
+        p2 = [(.44, .75), (.44, .67)]
+        p3 = [(.52, .76), (.52, .68)]
+        self.assertEqual(sum(self.path(41, p1)), 1)
+        self.assertEqual(sum(self.path(42, p2)), 1)
+        self.assertEqual(sum(self.path(43, p3)), 1)
+
     def test_old_track_expires(self):
         self.gate.update(13, (.48, .85), 0)
         self.gate.expire(181)

@@ -3,6 +3,7 @@ import { io } from 'socket.io-client';
 import { PortalMonitor } from './components/PortalMonitor';
 import { EventHistory } from './components/EventHistory';
 import { CameraWall } from './components/CameraWall';
+import { MetricCard } from './components/MetricCard';
 import { usePortalCamerasList } from './components/portalCameras';
 import {
   Activity, ArrowDownLeft, ArrowUpRight, Camera, ChevronRight,
@@ -78,7 +79,7 @@ function App() {
     return hash || 'painel';
   });
   const portalList = usePortalCamerasList();
-  const [portalRunning, setPortalRunning] = useState<Record<string, boolean>>({});
+  const [portalLive, setPortalLive] = useState<Record<string, { running: boolean; people: number }>>({});
 
   useEffect(() => {
     let mounted = true;
@@ -86,17 +87,20 @@ function App() {
       const states = await Promise.all(portalList.map(async camera => {
         try {
           const response = await fetch(`${AI_URL}/portal/${camera.id}/status`);
-          if (!response.ok) return [camera.id, false] as const;
-          const status: { running: boolean; status: string } = await response.json();
-          return [camera.id, status.running && status.status === 'processing'] as const;
-        } catch { return [camera.id, false] as const; }
+          if (!response.ok) return [camera.id, { running: false, people: 0 }] as const;
+          const status: { running: boolean; status: string; people_visible?: number } = await response.json();
+          return [camera.id, {
+            running: status.running && status.status === 'processing',
+            people: status.people_visible ?? 0,
+          }] as const;
+        } catch { return [camera.id, { running: false, people: 0 }] as const; }
       }));
-      if (mounted) setPortalRunning(Object.fromEntries(states));
+      if (mounted) setPortalLive(Object.fromEntries(states));
     };
     void pollPortal();
     const timer = window.setInterval(() => { void pollPortal(); }, 5000);
     return () => { mounted = false; window.clearInterval(timer); };
-  }, []);
+  }, [portalList]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -146,14 +150,17 @@ function App() {
     return () => { window.clearInterval(timer); socket.disconnect(); window.removeEventListener('hashchange', onHashChange); };
   }, [refresh]);
 
-  const balance = useMemo(() => Math.max(0, stats.totalEntries - stats.totalExits), [stats]);
-  const portalCameraList = portalList.map(({ id, name, ip, location }) => {
+  const visiblePeople = useMemo(
+    () => Object.values(portalLive).reduce((total, camera) => total + (camera.running ? camera.people : 0), 0),
+    [portalLive],
+  );
+  const portalCameraList = portalList.map(({ id, name, location }) => {
     const existing = cameras.find(camera => camera.id === id);
     return {
       id,
       name: name || existing?.name || id,
-      location: location || existing?.location || (ip ? `IP ${ip}` : undefined),
-      status: portalRunning[id] ? 'ONLINE' : (existing?.status || 'OFFLINE'),
+      location: location || (existing?.location?.startsWith('IP ') ? undefined : existing?.location),
+      status: portalLive[id]?.running ? 'ONLINE' : (existing?.status || 'OFFLINE'),
     };
   });
   const cameraList = portalCameraList;
@@ -253,7 +260,7 @@ function App() {
             <section className="metric-grid" aria-label="Indicadores do dia">
               <MetricCard label="Entradas hoje" value={formatNumber(stats.totalEntries)} note="Pessoas que acessaram o local" icon={<ArrowDownLeft size={19} />} tone="mint" trend="ENTRADAS" />
               <MetricCard label="Saídas hoje" value={formatNumber(stats.totalExits)} note="Pessoas que deixaram o local" icon={<ArrowUpRight size={19} />} tone="orange" trend="SAÍDAS" />
-              <MetricCard label="Ocupação estimada" value={formatNumber(liveData ? stats.estimatedOccupancy : balance)} note="Pessoas estimadas no local" icon={<Users size={19} />} tone="blue" trend="AGORA" />
+              <MetricCard label="Pessoas visíveis agora" value={formatNumber(visiblePeople)} note="Soma das detecções nas câmeras ativas" icon={<Users size={19} />} tone="blue" trend="AO VIVO" />
             </section>
 
             <section className="overview-grid">
@@ -261,8 +268,8 @@ function App() {
                 <div className="panel-heading"><div><div className="section-kicker">ACOMPANHAMENTO</div><h2>Ocupação do local</h2></div><span className="live-tag"><i /> AO VIVO</span></div>
                 <div className="occupancy-details">
                   <div className="occupancy-copy">
-                    <div className="occupancy-summary"><strong>{formatNumber(liveData ? stats.estimatedOccupancy : balance)}</strong><span>pessoas no local</span></div>
-                    <div className="occupancy-context"><span className="occupancy-context-line" /><span>Estimativa pelo saldo de entradas e saídas de hoje</span></div>
+                    <div className="occupancy-summary"><strong>{formatNumber(visiblePeople)}</strong><span>pessoas visíveis agora</span></div>
+                    <div className="occupancy-context"><span className="occupancy-context-line" /><span>Soma das detecções nas câmeras em processamento</span></div>
                   </div>
                   <div className="flow-chart" role="img" aria-label={`Fluxo de hoje: ${formatNumber(stats.totalEntries)} entradas e ${formatNumber(stats.totalExits)} saídas`}>
                     <div className="flow-chart-heading"><span>FLUXO DE HOJE</span><span>Pessoas</span></div>
@@ -317,10 +324,6 @@ function App() {
       </main>
     </div>
   );
-}
-
-function MetricCard({ label, value, note, icon, tone, trend }: { label: string; value: string; note: string; icon: React.ReactNode; tone: string; trend: string }) {
-  return <article className="metric-card"><div className="metric-top"><span className={`metric-icon ${tone}`}>{icon}</span><span className="metric-trend">{trend}</span></div><div className="metric-label">{label}</div><strong className="metric-value">{value}</strong><div className="metric-note">{note}</div></article>;
 }
 
 function CameraTile({ camera, index }: { camera: CameraInfo; index: number }) {

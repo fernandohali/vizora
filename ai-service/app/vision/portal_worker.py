@@ -213,7 +213,12 @@ class PortalWorker:
         reader = None
         try:
             model = YOLO(self.model_name)
-            tracker = sv.ByteTrack(track_activation_threshold=self.confidence)
+            tracker = sv.ByteTrack(
+                track_activation_threshold=self.confidence,
+                lost_track_buffer=45,
+                minimum_matching_threshold=0.55,
+                minimum_consecutive_frames=1,
+            )
             last_sequence = 0
             model_tuned = False
             mask_annotator = sv.MaskAnnotator(color_lookup=sv.ColorLookup.TRACK, opacity=0.38)

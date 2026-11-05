@@ -87,56 +87,61 @@ class DirectionalGate:
         lateral_start = segment_position(self.entry, foot)
         lateral_end = segment_position(self.confirmation, foot)
         inside = within_quad(foot, self.quad)
+        within_lateral = (-0.35 <= lateral_start <= 1.35 or -0.35 <= lateral_end <= 1.35)
+
+        # Retreat check: if moving towards outside by more than 1.5% of frame while not confirmed
+        if previous is not None:
+            prev_entry_d = signed_distance(self.entry, previous, midpoint(self.confirmation))
+            if entry_d < prev_entry_d - 0.015 and confirm_d < 0.02:
+                state.armed = False
+                state.crossed = False
+                return False
+
         crossed_entry = False
         crossed_confirmation = False
-        if previous is not None and hypot(foot[0]-previous[0], foot[1]-previous[1]) <= .25:
-            previous_entry_d = signed_distance(self.entry, previous, midpoint(self.confirmation))
-            if previous_entry_d <= -MARGIN and entry_d >= MARGIN:
-                progress = -previous_entry_d / (entry_d - previous_entry_d)
+        if previous is not None and hypot(foot[0]-previous[0], foot[1]-previous[1]) <= .35:
+            prev_entry_d = signed_distance(self.entry, previous, midpoint(self.confirmation))
+            prev_confirm_d = -signed_distance(self.confirmation, previous, midpoint(self.entry))
+            if prev_entry_d <= MARGIN and entry_d >= -MARGIN:
+                progress = -prev_entry_d / max(1e-6, (entry_d - prev_entry_d))
                 intersection = (previous[0] + progress * (foot[0]-previous[0]),
                                 previous[1] + progress * (foot[1]-previous[1]))
-                crossed_entry = 0 <= segment_position(self.entry, intersection) <= 1
-            previous_confirm_d = -signed_distance(self.confirmation, previous, midpoint(self.entry))
-            if previous_confirm_d <= -MARGIN and confirm_d >= MARGIN:
-                progress = -previous_confirm_d / (confirm_d - previous_confirm_d)
+                crossed_entry = -0.30 <= segment_position(self.entry, intersection) <= 1.30
+            if prev_confirm_d <= MARGIN and confirm_d >= -MARGIN:
+                progress = -prev_confirm_d / max(1e-6, (confirm_d - prev_confirm_d))
                 intersection = (previous[0] + progress * (foot[0]-previous[0]),
                                 previous[1] + progress * (foot[1]-previous[1]))
-                crossed_confirmation = 0 <= segment_position(self.confirmation, intersection) <= 1
-        approaching = (-.10 <= entry_d <= -MARGIN
-                       and .02 <= lateral_start <= .98)
-        late_entry = (previous is None and inside and entry_d >= MARGIN
-                      and confirm_d <= -MARGIN and entry_d <= -confirm_d)
+                crossed_confirmation = -0.60 <= segment_position(self.confirmation, intersection) <= 1.60
+
+        # Approaching from outside
+        approaching = (-0.20 <= entry_d <= MARGIN and -0.30 <= lateral_start <= 1.30)
+
+        # Doorway spawn: first detected at/near entrance, before the middle of the corridor
+        # This guarantees people in groups of 3 (who enter simultaneously and may be first detected on the doormat) are armed
+        doorway_spawn = (previous is None and (-0.05 <= entry_d)
+                         and (confirm_d <= -MARGIN) and (entry_d <= -confirm_d)
+                         and within_lateral)
 
         if not state.armed:
-            # Sparse inference can skip the narrow approach band entirely.
-            # A tracked crossing from the entry side is enough to arm it.
-            if approaching or crossed_entry or late_entry:
+            if approaching or crossed_entry or doorway_spawn:
                 state.armed = True
-                if late_entry:
+                if doorway_spawn or crossed_entry:
                     state.crossed = True
             else:
                 return False
 
-        if entry_d < -MARGIN and state.crossed:
-            state.crossed = False  # Retornou antes da confirmação.
-            return False
-
         if not state.crossed:
-            if (inside and entry_d >= MARGIN) or crossed_entry:
+            if (inside and entry_d >= -MARGIN) or crossed_entry or (doorway_spawn and within_lateral):
                 state.crossed = True
             else:
                 return False
 
-        if (entry_d >= MARGIN and confirm_d >= MARGIN
-                and (confirm_d <= .05 or crossed_confirmation
-                     or (crossed_entry and confirm_d <= .15))
-                and -.05 <= lateral_end <= 1.05):
-            state.counted = True
-            return True
+        # Confirmation condition: must be armed and crossed, reaching confirmation line into room
+        if (confirm_d >= -MARGIN or crossed_confirmation) and (-0.60 <= lateral_end <= 1.60):
+            if previous is not None or crossed_confirmation:
+                state.counted = True
+                return True
 
-        if not inside and not approaching and confirm_d < -.04:
-            state.crossed = False
-            state.armed = False
         return False
 
     def expire(self, frame_index):

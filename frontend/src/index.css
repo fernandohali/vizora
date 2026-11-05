@@ -99,6 +99,30 @@
 .summary-card.people .summary-value{color:#7fb3ff}
 .summary-card.entries .summary-value{color:#efaa75}
 
+.button-primary-action{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:6px 14px;
+  border-radius:6px;
+  border:1px solid #258de8;
+  background:#0a121e;
+  color:#5ab6ff;
+  font-size:11px;
+  font-weight:600;
+  cursor:pointer;
+  transition:all .18s;
+}
+.button-primary-action:hover{
+  background:#142332;
+  border-color:#3aa8ff;
+  color:#7fb3ff;
+}
+.button-primary-action:disabled{
+  opacity:.6;
+  cursor:not-allowed;
+}
+
 .camera-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;margin-bottom:24px}
 .camera-tile{border:1px solid #1c2a3b;border-radius:10px;background:#0f1926;display:flex;flex-direction:column;overflow:hidden;transition:transform .2s,border-color .2s,box-shadow .2s}
 .camera-tile:hover{transform:translateY(-2px);border-color:#2e547a;box-shadow:0 10px 24px rgba(0,0,0,.25)}

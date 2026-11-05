@@ -43,7 +43,6 @@ export function PortalMonitor() {
   const [applied, setApplied] = useState<PortalGeometry>(() => storedGeometry(INITIAL_CAMERA));
   const portalList = usePortalCamerasList();
   const source = sources[cameraId] ?? '';
-  const camera = portalList.find(item => item.id === cameraId) || portalList[0];
   const hasSource = Boolean(source.trim() || serverSources[cameraId]);
 
   const dirty = JSON.stringify(geometry) !== JSON.stringify(applied);
@@ -204,8 +203,8 @@ export function PortalMonitor() {
           <div><small>Aproximando</small><strong>{status?.armed ?? 0}</strong></div>
           <div><small>Cruzaram aguardando confirmação</small><strong>{status?.crossed ?? 0}</strong></div>
         </div>
-        <label>Câmera<select value={cameraId} onChange={e => switchCamera(e.target.value)} disabled={busy}>{portalList.map(item => <option key={item.id} value={item.id}>{item.name} · {item.ip}</option>)}</select></label>
-        <div className="portal-camera-address">IP informado: <strong>{camera?.ip}</strong><span>{source ? 'Fonte preenchida nesta sessão' : serverSources[cameraId] ? 'RTSP configurado no servidor' : 'Fonte RTSP ainda não configurada'}</span></div>
+        <label>Câmera<select value={cameraId} onChange={e => switchCamera(e.target.value)} disabled={busy}>{portalList.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        <div className="portal-camera-address"><span>{source ? 'Fonte preenchida nesta sessão' : serverSources[cameraId] ? 'RTSP configurado no servidor' : 'Fonte RTSP ainda não configurada'}</span></div>
         <label>Fonte do vídeo <small>Opcional: deixe vazio para usar o canal configurado no servidor</small><input value={source} onChange={e => setSources(previous => ({ ...previous, [cameraId]: e.target.value }))} placeholder="URL RTSP alternativa" disabled={running} autoComplete="off" /></label>
         <div className="portal-actions">
           <button type="button" onClick={() => void start()} disabled={running || busy || !hasSource || (editing && Boolean(geometryError))}><Play size={14} /> Iniciar teste</button>

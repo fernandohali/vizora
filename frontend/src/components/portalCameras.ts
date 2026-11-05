@@ -3,15 +3,14 @@ import { useEffect, useState } from 'react';
 export interface PortalCameraItem {
   id: string;
   name: string;
-  ip: string;
   location?: string;
   rtspUrl?: string;
 }
 
 export const PORTAL_CAMERAS: PortalCameraItem[] = [
-  { id: 'cam-porta-1', name: 'Porta 1', ip: '10.1.1.128', location: 'IP 10.1.1.128' },
-  { id: 'cam-porta-2', name: 'Porta 2', ip: '10.1.1.131', location: 'IP 10.1.1.131' },
-  { id: 'cam-porta-3', name: 'Porta 3', ip: '10.1.1.130', location: 'IP 10.1.1.130' },
+  { id: 'cam-porta-1', name: 'Porta 1' },
+  { id: 'cam-porta-2', name: 'Porta 2' },
+  { id: 'cam-porta-3', name: 'Porta 3' },
 ];
 
 const STORAGE_KEY = 'ueflux_portal_cameras_v1';
@@ -25,7 +24,13 @@ export function loadPortalCameras(): PortalCameraItem[] {
     if (Array.isArray(parsed) && parsed.length > 0) {
       return PORTAL_CAMERAS.map((def) => {
         const custom = parsed.find((p: any) => p && p.id === def.id);
-        return custom ? { ...def, ...custom } : def;
+        if (!custom) return def;
+        const stored = { ...custom };
+        delete stored.ip;
+        if (typeof stored.location === 'string' && stored.location.startsWith('IP ')) {
+          delete stored.location;
+        }
+        return { ...def, ...stored };
       });
     }
   } catch (err) {
