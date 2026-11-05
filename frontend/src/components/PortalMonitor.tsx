@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Pencil, Play, RotateCcw, Square, Video, X } from 'lucide-react';
 import { DEFAULT_GEOMETRY, PortalGeometryEditor, validateGeometry, type PortalGeometry } from './PortalGeometryEditor';
-import { PORTAL_CAMERAS } from './portalCameras';
+import { PORTAL_CAMERAS, usePortalCamerasList } from './portalCameras';
 import './PortalMonitor.css';
 
 const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
@@ -41,8 +41,9 @@ export function PortalMonitor() {
   const [editing, setEditing] = useState(false);
   const [geometry, setGeometry] = useState<PortalGeometry>(() => storedGeometry(INITIAL_CAMERA));
   const [applied, setApplied] = useState<PortalGeometry>(() => storedGeometry(INITIAL_CAMERA));
+  const portalList = usePortalCamerasList();
   const source = sources[cameraId] ?? '';
-  const camera = PORTAL_CAMERAS.find(item => item.id === cameraId)!;
+  const camera = portalList.find(item => item.id === cameraId) || portalList[0];
   const hasSource = Boolean(source.trim() || serverSources[cameraId]);
 
   const dirty = JSON.stringify(geometry) !== JSON.stringify(applied);
@@ -105,7 +106,7 @@ export function PortalMonitor() {
           confirmation_line: geometry.confirmation_line,
           entry_y: (geometry.entry_line[0][1] + geometry.entry_line[1][1]) / 2,
           confirm_y: (geometry.confirmation_line[0][1] + geometry.confirmation_line[1][1]) / 2,
-          model_name: 'yolo26n.pt', confidence: .30,
+          model_name: 'yolo11n-seg.pt', confidence: .20,
         }),
       });
       const data = await response.json();
@@ -199,12 +200,12 @@ export function PortalMonitor() {
           <div><small>Passagens nesta sessão</small><strong>{status?.passages ?? (status?.entries ?? 0) + (status?.exits ?? 0)}</strong></div>
           <div><small>Entradas</small><strong>{status?.entries ?? 0}</strong></div>
           <div><small>Saídas</small><strong>{status?.exits ?? 0}</strong></div>
-          <div><small>Na área de passagem</small><strong>{status?.people_visible ?? 0}</strong></div>
+          <div><small>Pessoas detectadas no vídeo</small><strong>{status?.people_visible ?? 0}</strong></div>
           <div><small>Aproximando</small><strong>{status?.armed ?? 0}</strong></div>
           <div><small>Cruzaram aguardando confirmação</small><strong>{status?.crossed ?? 0}</strong></div>
         </div>
-        <label>Câmera<select value={cameraId} onChange={e => switchCamera(e.target.value)} disabled={busy}>{PORTAL_CAMERAS.map(item => <option key={item.id} value={item.id}>{item.name} · {item.ip}</option>)}</select></label>
-        <div className="portal-camera-address">IP informado: <strong>{camera.ip}</strong><span>{source ? 'Fonte preenchida nesta sessão' : serverSources[cameraId] ? 'RTSP configurado no servidor' : 'Fonte RTSP ainda não configurada'}</span></div>
+        <label>Câmera<select value={cameraId} onChange={e => switchCamera(e.target.value)} disabled={busy}>{portalList.map(item => <option key={item.id} value={item.id}>{item.name} · {item.ip}</option>)}</select></label>
+        <div className="portal-camera-address">IP informado: <strong>{camera?.ip}</strong><span>{source ? 'Fonte preenchida nesta sessão' : serverSources[cameraId] ? 'RTSP configurado no servidor' : 'Fonte RTSP ainda não configurada'}</span></div>
         <label>Fonte do vídeo <small>Opcional: deixe vazio para usar o canal configurado no servidor</small><input value={source} onChange={e => setSources(previous => ({ ...previous, [cameraId]: e.target.value }))} placeholder="URL RTSP alternativa" disabled={running} autoComplete="off" /></label>
         <div className="portal-actions">
           <button type="button" onClick={() => void start()} disabled={running || busy || !hasSource || (editing && Boolean(geometryError))}><Play size={14} /> Iniciar teste</button>

@@ -253,3 +253,29 @@
 .history-footnote{margin-top:16px;font-size:10px;color:#748599}
 
 @media(max-width:760px){.history-summary{grid-template-columns:1fr 1fr}.history-filters{flex-direction:column;align-items:stretch}.filter-group{min-width:0}.filter-select,.filter-input{width:100%}.filter-chip{justify-content:center;margin-top:10px}}
+
+/* ---------- Modal de Edição de Câmera ---------- */
+.edit-camera-overlay{position:fixed;inset:0;z-index:120;background:rgba(4,8,16,.85);display:flex;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(8px);animation:overlay-fade .2s ease-out}
+.edit-camera-panel{position:relative;width:min(460px,94vw);background:linear-gradient(170deg,#101c2c 0%,#0c1522 100%);border:1px solid #23344a;border-radius:12px;box-shadow:0 24px 70px rgba(0,0,0,.7),0 0 0 1px rgba(255,255,255,.05);animation:modal-enter .22s cubic-bezier(.16,1,.3,1);overflow:hidden}
+.edit-camera-header{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid #1a2738}
+.edit-camera-title-group{display:flex;align-items:center;gap:12px}
+.edit-camera-icon-wrap{width:36px;height:36px;border-radius:8px;background:#132438;border:1px solid #254467;color:#5ab6ff;display:grid;place-items:center}
+.edit-camera-title{margin:0;font:700 15px/1.3 Manrope,sans-serif;color:#f1f6f8}
+.edit-camera-id{font-size:11px;color:#8291a4;margin-top:2px}
+.edit-camera-id code{background:#09131e;padding:2px 6px;border-radius:4px;border:1px solid #1b2d42;color:#79c0ff;font-family:ui-monospace,monospace}
+.edit-camera-form{padding:20px;display:flex;flex-direction:column;gap:16px}
+.edit-field{display:flex;flex-direction:column;gap:6px}
+.edit-field label{font-size:11px;font-weight:600;color:#9cb0c6;text-transform:uppercase;letter-spacing:.5px}
+.edit-field label .req{color:#f87171}
+.edit-field input{padding:10px 14px;background:#070e17;border:1px solid #223347;border-radius:8px;color:#e6edf5;font-size:13px;outline:none;transition:border-color .2s,box-shadow .2s}
+.edit-field input:focus{border-color:#258de8;box-shadow:0 0 0 3px rgba(37,141,232,.2)}
+.edit-field input::placeholder{color:#4f6378}
+.edit-camera-error{padding:10px 14px;border-radius:8px;background:rgba(239,68,68,.15);border:1px solid #ef4444;color:#fca5a5;font-size:12px}
+.edit-camera-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:8px}
+.btn-secondary{padding:9px 16px;border-radius:8px;background:#111e2e;border:1px solid #243549;color:#b0c2d4;font-size:12px;font-weight:600;cursor:pointer;transition:background .18s,color .18s}
+.btn-secondary:hover{background:#17283c;color:#e6edf5}
+.btn-primary{padding:9px 20px;border-radius:8px;background:#258de8;border:1px solid #258de8;color:#06192a;font-size:12px;font-weight:700;cursor:pointer;transition:background .18s,box-shadow .18s}
+.btn-primary:hover:not(:disabled){background:#3fa1f5;box-shadow:0 0 16px rgba(37,141,232,.4)}
+.btn-primary:disabled{opacity:.6;cursor:not-allowed}
+.edit-cam-btn{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:6px;background:#102133;border:1px solid #203b58;color:#6fbaff;font-size:11px;font-weight:600;cursor:pointer;transition:background .18s,border-color .18s}
+.edit-cam-btn:hover{background:#183350;border-color:#357ebd;color:#a4d3ff}

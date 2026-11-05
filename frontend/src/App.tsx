@@ -3,7 +3,7 @@ import { io } from 'socket.io-client';
 import { PortalMonitor } from './components/PortalMonitor';
 import { EventHistory } from './components/EventHistory';
 import { CameraWall } from './components/CameraWall';
-import { PORTAL_CAMERAS } from './components/portalCameras';
+import { usePortalCamerasList } from './components/portalCameras';
 import {
   Activity, ArrowDownLeft, ArrowUpRight, Camera, ChevronRight,
   Clock3, Download, Radio, RefreshCw, ShieldCheck,
@@ -77,12 +77,13 @@ function App() {
     const hash = window.location.hash.replace('#', '');
     return hash || 'painel';
   });
+  const portalList = usePortalCamerasList();
   const [portalRunning, setPortalRunning] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let mounted = true;
     const pollPortal = async () => {
-      const states = await Promise.all(PORTAL_CAMERAS.map(async camera => {
+      const states = await Promise.all(portalList.map(async camera => {
         try {
           const response = await fetch(`${AI_URL}/portal/${camera.id}/status`);
           if (!response.ok) return [camera.id, false] as const;
@@ -146,12 +147,12 @@ function App() {
   }, [refresh]);
 
   const balance = useMemo(() => Math.max(0, stats.totalEntries - stats.totalExits), [stats]);
-  const portalCameraList = PORTAL_CAMERAS.map(({ id, name, ip }) => {
+  const portalCameraList = portalList.map(({ id, name, ip, location }) => {
     const existing = cameras.find(camera => camera.id === id);
     return {
       id,
-      name: existing?.name || name,
-      location: existing?.location || `IP ${ip}`,
+      name: name || existing?.name || id,
+      location: location || existing?.location || (ip ? `IP ${ip}` : undefined),
       status: portalRunning[id] ? 'ONLINE' : (existing?.status || 'OFFLINE'),
     };
   });

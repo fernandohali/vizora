@@ -93,7 +93,7 @@ def is_inside(point, polygon):
 
 class PortalWorker:
     def __init__(self, camera_id, source, backend_url, model="yolo11n-seg.pt",
-                 confidence=0.35, roi=None, entry_y=0.78, confirm_y=0.71,
+                 confidence=0.20, roi=None, entry_y=0.78, confirm_y=0.71,
                  entry_line=None, confirmation_line=None):
         self.camera_id = camera_id
         self.source = source
@@ -213,7 +213,7 @@ class PortalWorker:
         reader = None
         try:
             model = YOLO(self.model_name)
-            tracker = sv.ByteTrack()
+            tracker = sv.ByteTrack(track_activation_threshold=self.confidence)
             last_sequence = 0
             model_tuned = False
             mask_annotator = sv.MaskAnnotator(color_lookup=sv.ColorLookup.TRACK, opacity=0.38)
@@ -309,8 +309,9 @@ class PortalWorker:
                     gate.expire(self.frame_index)
                     reverse_gate.expire(self.frame_index)
                     counts = gate.counts(active_ids)
-                    self.armed = counts["armed"]
-                    self.crossed = counts["crossed"]
+                    reverse_counts = reverse_gate.counts(active_ids)
+                    self.armed = counts["armed"] + reverse_counts["armed"]
+                    self.crossed = counts["crossed"] + reverse_counts["crossed"]
 
                 for tracker_id, event_type in events_to_publish:
                     self._publish_event(tracker_id, event_type)

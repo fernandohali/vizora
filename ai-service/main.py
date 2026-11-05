@@ -64,7 +64,7 @@ class PortalRequest(BaseModel):
     entry_y: float = Field(default=.78, ge=0, le=1)
     confirm_y: float = Field(default=.71, ge=0, le=1)
     model_name: str = "yolo11n-seg.pt"
-    confidence: float = Field(default=.30, ge=.1, le=.95)
+    confidence: float = Field(default=.20, ge=.1, le=.95)
     entry_line: Optional[List[List[float]]] = None
     confirmation_line: Optional[List[List[float]]] = None
 

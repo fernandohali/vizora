@@ -6,6 +6,7 @@ import {
   Camera,
   ChevronRight,
   Pause,
+  Pencil,
   Play,
   RefreshCw,
   Sliders,
@@ -15,17 +16,175 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { PORTAL_CAMERAS } from './portalCameras';
+import { savePortalCamera, usePortalCamerasList, type PortalCameraItem } from './portalCameras';
 import { PortalMonitor } from './PortalMonitor';
 
 const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
+const API_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:4000`;
 
-type CameraInfo = { id: string; name: string; location?: string; status?: string; enabled?: boolean };
-type CamStatus = { camera_id: string; running: boolean; status: string; people_visible: number; entries: number; exits: number; passages?: number };
+type CameraInfo = {
+  id: string;
+  name: string;
+  location?: string;
+  status?: string;
+  enabled?: boolean;
+  ip?: string;
+};
+
+type CamStatus = {
+  camera_id: string;
+  running: boolean;
+  status: string;
+  people_visible: number;
+  entries: number;
+  exits: number;
+  passages?: number;
+};
 
 function formatTime(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function EditCameraModal({
+  camera,
+  onClose,
+  onSave,
+}: {
+  camera: CameraInfo;
+  onClose: () => void;
+  onSave: (updated: CameraInfo) => void;
+}) {
+  const initialIp = camera.ip || (camera.location?.startsWith('IP ') ? camera.location.replace('IP ', '') : '');
+  const [name, setName] = useState(camera.name);
+  const [ip, setIp] = useState(initialIp);
+  const [location, setLocation] = useState(camera.location?.startsWith('IP ') ? '' : (camera.location || ''));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError('O nome da câmera é obrigatório.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const formattedLocation = location.trim() ? location.trim() : (ip.trim() ? `IP ${ip.trim()}` : '');
+      const itemToSave: PortalCameraItem = {
+        id: camera.id,
+        name: name.trim(),
+        ip: ip.trim(),
+        location: formattedLocation,
+      };
+
+      // 1. Salva no localStorage e notifica os componentes da aplicação
+      savePortalCamera(itemToSave);
+
+      // 2. Persiste no banco de dados via backend
+      try {
+        await fetch(`${API_URL}/api/cameras`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: camera.id,
+            name: itemToSave.name,
+            location: itemToSave.location || `IP ${itemToSave.ip}`,
+            rtspUrl: '',
+            enabled: true,
+          }),
+        });
+      } catch (backendErr) {
+        console.warn('Aviso: backend offline, dados salvos localmente:', backendErr);
+      }
+
+      onSave({
+        ...camera,
+        name: itemToSave.name,
+        ip: itemToSave.ip,
+        location: itemToSave.location,
+      });
+    } catch (err: any) {
+      setError(err?.message || 'Falha ao salvar alterações.');
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="edit-camera-overlay" onClick={onClose} role="dialog" aria-modal="true">
+      <div className="edit-camera-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="edit-camera-header">
+          <div className="edit-camera-title-group">
+            <div className="edit-camera-icon-wrap">
+              <Pencil size={18} />
+            </div>
+            <div>
+              <h3 className="edit-camera-title">Editar Câmera</h3>
+              <div className="edit-camera-id">
+                Identificador: <code>{camera.id}</code>
+              </div>
+            </div>
+          </div>
+          <button className="close-detail" onClick={onClose} title="Fechar (Esc)">
+            <X size={18} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="edit-camera-form">
+          {error && <div className="edit-camera-error">{error}</div>}
+
+          <div className="edit-field">
+            <label htmlFor="cam-name-input">
+              Nome da Câmera <span className="req">*</span>
+            </label>
+            <input
+              id="cam-name-input"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ex: Porta 1, Entrada Pavilhão, Hall..."
+              required
+              autoFocus
+            />
+          </div>
+
+          <div className="edit-field">
+            <label htmlFor="cam-ip-input">Endereço IP</label>
+            <input
+              id="cam-ip-input"
+              type="text"
+              value={ip}
+              onChange={(e) => setIp(e.target.value)}
+              placeholder="Ex: 10.1.1.128"
+            />
+          </div>
+
+          <div className="edit-field">
+            <label htmlFor="cam-loc-input">
+              Localização / Descrição <small>(Opcional)</small>
+            </label>
+            <input
+              id="cam-loc-input"
+              type="text"
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              placeholder="Ex: Pavilhão Sul · Acesso Principal"
+            />
+          </div>
+
+          <div className="edit-camera-actions">
+            <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
+              Cancelar
+            </button>
+            <button type="submit" className="btn-primary" disabled={saving}>
+              {saving ? 'Salvando...' : 'Salvar alterações'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
 }
 
 export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
@@ -33,27 +192,31 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
   const [playing, setPlaying] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [editingCam, setEditingCam] = useState<CameraInfo | null>(null);
   const [viewMode, setViewMode] = useState<'wall' | 'portal'>('wall');
 
+  const portalList = usePortalCamerasList();
+
   const visibleCameras = useMemo(() => {
-    const list: CameraInfo[] = PORTAL_CAMERAS.map((portal) => {
+    const list: CameraInfo[] = portalList.map((portal) => {
       const match = cameras.find((c) => c.id === portal.id);
       return {
         id: portal.id,
-        name: match?.name || portal.name,
-        location: match?.location || `IP ${portal.ip}`,
+        name: portal.name || match?.name || portal.id,
+        location: portal.location || match?.location || (portal.ip ? `IP ${portal.ip}` : undefined),
+        ip: portal.ip,
         status: match?.status || 'ONLINE',
         enabled: true,
       };
     });
-    // Add any extra cameras from backend not in PORTAL_CAMERAS
+    // Add any extra cameras from backend not in portalList
     cameras.forEach((cam) => {
       if (!list.some((item) => item.id === cam.id)) {
         list.push(cam);
       }
     });
     return list;
-  }, [cameras]);
+  }, [cameras, portalList]);
 
   const pollStatus = useCallback(async () => {
     setLoading(true);
@@ -92,20 +255,22 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setActiveId(null);
+      if (e.key === 'Escape') {
+        if (editingCam) setEditingCam(null);
+        else if (activeId) setActiveId(null);
+      }
     };
-    if (activeId) {
+    if (activeId || editingCam) {
       window.addEventListener('keydown', handleKeyDown);
       return () => window.removeEventListener('keydown', handleKeyDown);
     }
-  }, [activeId]);
+  }, [activeId, editingCam]);
 
   const streamFor = (id: string) => `${AI_URL}/portal/${encodeURIComponent(id)}/stream`;
   const statusFor = (id: string) => camStatus[id];
 
   const togglePlay = async (id: string) => {
-    const isPlaying = playing.has(id);
-    if (isPlaying) {
+    if (playing.has(id)) {
       setPlaying((prev) => {
         const next = new Set(prev);
         next.delete(id);
@@ -134,15 +299,15 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
   const isDetailLive = Boolean(activeId && activeStatus?.running && playing.has(activeId));
 
   return (
-    <section className="page camera-wall-page" id="cameras" aria-label="Visão das câmeras">
-      <div className="page-heading">
+    <section className="camera-wall-container">
+      <div className="camera-wall-header">
         <div>
-          <div className="eyebrow"><span className="eyebrow-dot" /> MONITORAMENTO</div>
-          <h1>Visão das câmeras</h1>
-          <p>Acompanhe o sinal e a ocupação de cada câmera em tempo real.</p>
+          <span className="badge-small">MONITORAMENTO</span>
+          <h2 className="title-large">Visão das câmeras</h2>
+          <p className="subtitle">Acompanhe o sinal e a ocupação de cada câmera em tempo real.</p>
         </div>
-        <div className="heading-actions">
-          <div className="view-toggle">
+        <div className="wall-actions">
+          <div className="view-mode-toggle">
             <button
               className={`button-toggle ${viewMode === 'wall' ? 'active' : ''}`}
               onClick={() => setViewMode('wall')}
@@ -156,7 +321,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
               <Sliders size={14} /> Calibrar linhas
             </button>
           </div>
-          <button className="button-primary" onClick={() => { void pollStatus(); }} disabled={loading}>
+          <button className="button-primary-action" onClick={() => void pollStatus()} disabled={loading}>
             <RefreshCw size={14} className={loading ? 'spin' : ''} /> Atualizar status
           </button>
         </div>
@@ -205,6 +370,13 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                         <span className="cam-name">{cam.name}</span>
                       </div>
                       <div className="camera-actions">
+                        <button
+                          className="icon-button"
+                          onClick={() => setEditingCam(cam)}
+                          title="Editar nome e IP da câmera"
+                        >
+                          <Pencil size={13} />
+                        </button>
                         <button
                           className={`icon-button ${isPlaying ? 'active' : ''}`}
                           onClick={() => void togglePlay(cam.id)}
@@ -258,7 +430,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                       )}
                     </div>
                     <div className="camera-footer">
-                      <div className="cam-loc">{cam.location || 'Sem localização informada'}</div>
+                      <div className="cam-loc">{cam.location || (cam.ip ? `IP ${cam.ip}` : 'Sem localização')}</div>
                       <div className="cam-status">
                         <span className={`status-text ${online ? 'online' : 'offline'}`}>
                           {online ? (st?.running ? 'Monitorando' : 'Sinal ativo') : 'Offline'}
@@ -286,18 +458,25 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                 <div>
                   <div className="detail-name-row">
                     <h3 className="detail-name">{activeCam?.name || activeId}</h3>
+                    <button
+                      className="edit-cam-btn"
+                      onClick={() => activeCam && setEditingCam(activeCam)}
+                      title="Editar nome e IP da câmera"
+                    >
+                      <Pencil size={12} /> Editar
+                    </button>
                     <span className={`detail-status-pill ${isDetailLive ? 'online' : 'offline'}`}>
                       <i /> {isDetailLive ? 'AO VIVO' : 'PAUSADO'}
                     </span>
                   </div>
-                  <div className="detail-loc">{activeCam?.location || 'Sem localização'}</div>
+                  <div className="detail-loc">{activeCam?.location || (activeCam?.ip ? `IP ${activeCam.ip}` : 'Sem localização')}</div>
                 </div>
               </div>
               <button
                 className="close-detail"
                 onClick={() => setActiveId(null)}
                 aria-label="Fechar modal"
-                title="Fechar"
+                title="Fechar (Esc)"
               >
                 <X size={18} />
               </button>
@@ -394,6 +573,14 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
             </div>
           </div>
         </div>
+      )}
+
+      {editingCam && (
+        <EditCameraModal
+          camera={editingCam}
+          onClose={() => setEditingCam(null)}
+          onSave={() => setEditingCam(null)}
+        />
       )}
     </section>
   );
