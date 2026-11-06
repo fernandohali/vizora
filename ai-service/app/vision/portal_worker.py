@@ -157,6 +157,7 @@ class PortalWorker:
             pass
         self.person_snapshots = {}
         self.last_snapshot_time = {}
+        self.snapshot_quality = {}
 
     def start(self):
         if self.is_running:
@@ -291,8 +292,10 @@ class PortalWorker:
             head_top = y1
             x_center = (x1 + x2) // 2
 
-        portrait_h = max(56, int(bh * 0.42))
-        portrait_w = max(42, int(portrait_h * 0.75))
+        # Keep the full head and shoulders. A narrow 3:4 crop often cut off
+        # faces at the edge of the person box, especially in angled views.
+        portrait_h = max(64, int(bh * 0.48))
+        portrait_w = max(48, int(portrait_h * 0.90))
 
         crop_y1 = max(0, head_top - int(portrait_h * 0.10))
         crop_y2 = min(h_frame, crop_y1 + portrait_h)
@@ -320,6 +323,17 @@ class PortalWorker:
                 return None
 
             identifier = global_id or f"trk-{tracker_id}"
+            # Keep the sharpest, largest crop observed for this identity. The
+            # previous implementation wrote a new file on every crossing and
+            # could replace a useful portrait with a blurred frame.
+            gray = cv2.cvtColor(face, cv2.COLOR_BGR2GRAY)
+            sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            quality = (face.shape[0] * face.shape[1]) * max(1.0, sharpness) ** 0.35
+            previous_quality = self.snapshot_quality.get(identifier, 0.0)
+            previous_path = self.person_snapshots.get(global_id or tracker_id)
+            if previous_path and quality <= previous_quality * 1.08:
+                return previous_path
+
             safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(identifier))
             ts = int(time.time() * 1000)
             filename = f"face_{safe_id}_{ts}.jpg"
@@ -327,9 +341,11 @@ class PortalWorker:
 
             success = cv2.imwrite(str(filepath), face, [cv2.IMWRITE_JPEG_QUALITY, 95])
             if not success:
+                self.error = f"Não foi possível gravar a foto em {filepath}"
                 return None
 
             rel_url = f"/snapshots/{filename}"
+            self.snapshot_quality[identifier] = quality
             self.person_snapshots[tracker_id] = rel_url
             if global_id:
                 self.person_snapshots[global_id] = rel_url
