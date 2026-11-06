@@ -5,7 +5,9 @@ import os
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, unquote
+
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stimeout;8000000")
 
 import cv2
 import numpy as np
@@ -15,6 +17,7 @@ from ultralytics import YOLO
 import supervision as sv
 from app.vision.portal_counter import (DirectionalGate, DEFAULT_ENTRY, DEFAULT_CONFIRM,
                                        within_quad, signed_distance, midpoint, segment_position)
+from app.vision.global_tracking import AppearanceEncoder
 
 DEFAULT_ROI = [[0.408, 0.78], [0.569, 0.78], [0.513, 0.47], [0.443, 0.47]]
 torch.set_num_threads(max(1, int(os.getenv("UEFLUX_TORCH_THREADS", "2"))))
@@ -40,12 +43,18 @@ class LatestFrameCapture:
     """Continuously decode RTSP and keep only the newest frame for inference."""
 
     def __init__(self, url):
-        self.capture = cv2.VideoCapture(url)
+        parsed = urlparse(url)
+        self.file_source = parsed.scheme == 'file'
+        self.capture = cv2.VideoCapture(unquote(parsed.path) if self.file_source else url)
         if not self.capture.isOpened():
             raise RuntimeError("Não foi possível abrir o fluxo de vídeo")
         self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.condition = threading.Condition()
         self.frame = None
+        self.frame_image = None
+        self.frame_high_quality = None
+        self.frame_high_index = -1
+        self.frame_at = 0
         self.sequence = 0
         self.running = True
         self.failed = False
@@ -54,7 +63,15 @@ class LatestFrameCapture:
 
     def _read(self):
         failures = 0
+        fps = self.capture.get(cv2.CAP_PROP_FPS) if self.file_source else 0
+        frame_interval = 1 / fps if fps and 0 < fps <= 120 else 0
+        next_frame_at = time.monotonic()
         while self.running:
+            if frame_interval:
+                delay = next_frame_at - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+                next_frame_at += frame_interval
             success, frame = self.capture.read()
             if not success:
                 failures += 1
@@ -65,6 +82,7 @@ class LatestFrameCapture:
             failures = 0
             with self.condition:
                 self.frame = frame
+                self.frame_at = time.monotonic()
                 self.sequence += 1
                 self.condition.notify_all()
         with self.condition:
@@ -77,7 +95,7 @@ class LatestFrameCapture:
                 lambda: self.sequence != previous_sequence or self.failed or not self.running,
                 timeout=timeout,
             )
-            return self.frame, self.sequence, self.failed
+            return self.frame, self.sequence, self.failed, self.frame_at
 
     def close(self):
         self.running = False
@@ -94,13 +112,13 @@ def is_inside(point, polygon):
 class PortalWorker:
     def __init__(self, camera_id, source, backend_url, model="yolo11n-seg.pt",
                  confidence=0.20, roi=None, entry_y=0.78, confirm_y=0.71,
-                 entry_line=None, confirmation_line=None):
+                 entry_line=None, confirmation_line=None, global_tracker=None):
         self.camera_id = camera_id
         self.source = source
         self.backend_url = backend_url
         self.model_name = os.getenv("UEFLUX_PERSON_MODEL") or model
         self.confidence = confidence
-        self.inference_size = max(320, int(os.getenv("UEFLUX_INFERENCE_SIZE", "384")))
+        self.inference_size = max(320, int(os.getenv("UEFLUX_INFERENCE_SIZE", "640")))
         self.roi = roi or DEFAULT_ROI
         self.entry_y = entry_y
         self.confirm_y = confirm_y
@@ -122,6 +140,23 @@ class PortalWorker:
         self.armed = 0
         self.crossed = 0
         self.thread = None
+        self.global_tracker = global_tracker
+        self.encoder = None
+        self.global_ids = {}
+        self.last_encoded = {}
+        self.pending_passages = {}
+        self.recent_tracks = {}
+        self.track_positions = {}
+        self.static_tracks = set()
+        self.skipped_frames = 0
+        self.frame_age_ms = 0
+        self.snapshots_dir = Path(os.getenv("SNAPSHOTS_DIR", "/app/data/snapshots"))
+        try:
+            self.snapshots_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+        self.person_snapshots = {}
+        self.last_snapshot_time = {}
 
     def start(self):
         if self.is_running:
@@ -136,8 +171,37 @@ class PortalWorker:
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=3)
 
-    def snapshot(self):
+    def apply_resolution(self, tracker_id, global_id):
+        with self.geometry_lock:
+            self.global_ids[int(tracker_id)] = global_id
+            if int(tracker_id) in self.person_snapshots:
+                self.person_snapshots[global_id] = self.person_snapshots[int(tracker_id)]
+                if self.global_tracker is not None:
+                    self.global_tracker.set_snapshot(global_id, self.person_snapshots[int(tracker_id)])
+            pending = self.pending_passages.pop(int(tracker_id), [])
+            accepted = []
+            for event_type in pending:
+                if self.global_tracker.passage(global_id, self.camera_id, event_type):
+                    if event_type == 'ENTRY':
+                        self.entries += 1
+                    else:
+                        self.exits += 1
+                    accepted.append(event_type)
+        for event_type in accepted:
+            self._publish_event(tracker_id, event_type, global_id, snapshot_path=self.person_snapshots.get(global_id))
+        return accepted
+
+    def snapshot(self, quality=95):
         with self.lock:
+            if quality > 95 and self.frame_image is not None:
+                if self.frame_high_index != self.frame_index:
+                    ok, encoded = cv2.imencode('.jpg', self.frame_image,
+                                               [cv2.IMWRITE_JPEG_QUALITY, min(100, max(96, quality))])
+                    if ok:
+                        self.frame_high_quality = encoded.tobytes()
+                        self.frame_high_index = self.frame_index
+                if self.frame_high_quality is not None:
+                    return self.frame_high_quality, self.frame_index
             return self.frame, self.frame_index
 
     def metrics(self):
@@ -155,8 +219,11 @@ class PortalWorker:
                 "passages": self.entries + self.exits,
                 "people_visible": self.people_visible,
                 "armed": armed, "crossed": crossed,
+                "pending_passages": sum(len(events) for events in self.pending_passages.values()),
                 "geometry": geometry, "processed_frames": frame_index,
-                "fps": round(fps, 1), "model": os.path.basename(self.model_name.rstrip("/"))}
+                "fps": round(fps, 1), "skipped_frames": self.skipped_frames,
+                "frame_age_ms": round(self.frame_age_ms),
+                "model": os.path.basename(self.model_name.rstrip("/"))}
 
     def geometry(self):
         return {
@@ -199,10 +266,90 @@ class PortalWorker:
             return src
         raise ValueError("Fonte inválida: use YouTube, RTSP, HTTP(S) ou arquivo file://")
 
-    def _publish_event(self, tracker_id, event_type):
+    def _crop_face_portrait(self, frame, box, mask=None):
+        """
+        Extrai retrato focado no rosto / tronco superior (proporção 3:4).
+        Usa a máscara para encontrar o topo exato da cabeça (cabelo/boné) e ombros.
+        """
+        if frame is None or len(frame) == 0:
+            return None
+        h_frame, w_frame = frame.shape[:2]
+        x1, y1, x2, y2 = [int(v) for v in box]
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(w_frame, x2), min(h_frame, y2)
+        bw = x2 - x1
+        bh = y2 - y1
+        if bw < 20 or bh < 30:
+            return None
+
+        if mask is not None and mask.any():
+            ys, xs = np.where(mask)
+            head_top = int(ys.min())
+            head_xs = xs[ys <= head_top + max(5, int(bh * 0.22))]
+            x_center = int(np.mean(head_xs)) if len(head_xs) > 0 else (x1 + x2) // 2
+        else:
+            head_top = y1
+            x_center = (x1 + x2) // 2
+
+        portrait_h = max(56, int(bh * 0.42))
+        portrait_w = max(42, int(portrait_h * 0.75))
+
+        crop_y1 = max(0, head_top - int(portrait_h * 0.10))
+        crop_y2 = min(h_frame, crop_y1 + portrait_h)
+
+        crop_x1 = max(0, x_center - portrait_w // 2)
+        crop_x2 = min(w_frame, crop_x1 + portrait_w)
+
+        if crop_x2 - crop_x1 < portrait_w and w_frame >= portrait_w:
+            if crop_x1 == 0:
+                crop_x2 = min(w_frame, portrait_w)
+            elif crop_x2 == w_frame:
+                crop_x1 = max(0, w_frame - portrait_w)
+
+        face_crop = frame[crop_y1:crop_y2, crop_x1:crop_x2]
+        if face_crop.shape[0] < 24 or face_crop.shape[1] < 18:
+            crop_y2_fb = min(h_frame, y1 + max(36, int(bh * 0.40)))
+            face_crop = frame[y1:crop_y2_fb, x1:x2]
+
+        return face_crop if face_crop.size > 0 else None
+
+    def _save_face_snapshot(self, raw_img, box, tracker_id, global_id=None, mask=None):
+        try:
+            face = self._crop_face_portrait(raw_img, box, mask=mask)
+            if face is None or face.size == 0:
+                return None
+
+            identifier = global_id or f"trk-{tracker_id}"
+            safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(identifier))
+            ts = int(time.time() * 1000)
+            filename = f"face_{safe_id}_{ts}.jpg"
+            filepath = self.snapshots_dir / filename
+
+            success = cv2.imwrite(str(filepath), face, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            if not success:
+                return None
+
+            rel_url = f"/snapshots/{filename}"
+            self.person_snapshots[tracker_id] = rel_url
+            if global_id:
+                self.person_snapshots[global_id] = rel_url
+                if self.global_tracker is not None:
+                    self.global_tracker.set_snapshot(global_id, rel_url)
+            return rel_url
+        except Exception:
+            return None
+
+    def _publish_event(self, tracker_id, event_type, global_id=None, snapshot_path=None):
         payload = {"cameraId": self.camera_id, "trackerId": int(tracker_id),
                    "eventType": event_type, "confidence": self.confidence,
                    "timestamp": datetime.now(timezone.utc).isoformat()}
+        if global_id:
+            payload['globalId'] = global_id
+        snap = (snapshot_path or
+                self.person_snapshots.get(tracker_id) or
+                (self.person_snapshots.get(global_id) if global_id else None))
+        if snap:
+            payload['snapshotPath'] = snap
         try:
             response = requests.post(self.backend_url, json=payload, timeout=3)
             response.raise_for_status()
@@ -213,11 +360,16 @@ class PortalWorker:
         reader = None
         try:
             model = YOLO(self.model_name)
+            if self.global_tracker is not None:
+                try:
+                    self.encoder = AppearanceEncoder()
+                except Exception as exc:
+                    self.error = f'Associacao visual indisponivel: {exc}'
             tracker = sv.ByteTrack(
-                track_activation_threshold=self.confidence,
-                lost_track_buffer=45,
-                minimum_matching_threshold=0.55,
-                minimum_consecutive_frames=1,
+                track_activation_threshold=max(0.28, self.confidence - 0.05),
+                lost_track_buffer=150,
+                minimum_matching_threshold=0.22,
+                minimum_consecutive_frames=2,
             )
             last_sequence = 0
             model_tuned = False
@@ -226,26 +378,35 @@ class PortalWorker:
             box_annotator = sv.BoxAnnotator(color_lookup=sv.ColorLookup.TRACK, thickness=2)
             label_annotator = sv.LabelAnnotator(
                 color_lookup=sv.ColorLookup.TRACK,
-                text_scale=0.45,
-                text_padding=4,
-                border_radius=4,
+                text_scale=0.72,
+                text_thickness=2,
+                text_padding=8,
+                border_radius=8,
+                text_position=sv.Position.TOP_CENTER,
             )
             while self.is_running:
                 if reader is None:
                     self.status = "connecting"
-                    url = self._resolve_source()
-                    reader = LatestFrameCapture(url)
-                    last_sequence = 0
-                    self.status = "processing"
-                    self.error = None
+                    try:
+                        url = self._resolve_source()
+                        reader = LatestFrameCapture(url)
+                        last_sequence = 0
+                        self.status = "processing"
+                        self.error = None
+                    except Exception as exc:
+                        self.status = "reconnecting"
+                        self.error = str(exc)
+                        time.sleep(2.0)
+                        continue
 
-                img, sequence, failed = reader.latest(last_sequence)
+                img, sequence, failed, frame_at = reader.latest(last_sequence)
                 if sequence == last_sequence:
                     if failed:
                         reader.close()
                         reader = None
                         time.sleep(1)
                     continue
+                self.skipped_frames += max(0, sequence - last_sequence - 1)
                 last_sequence = sequence
                 height, width = img.shape[:2]
                 result = model(img, classes=[0], conf=self.confidence,
@@ -254,12 +415,42 @@ class PortalWorker:
                     limit_openvino_threads(model, self.model_name)
                     model_tuned = True
                 detections = sv.Detections.from_ultralytics(result)
+                if len(detections) > 1:
+                    detections = detections.with_nms(threshold=0.45)
+                if len(detections) > 0:
+                    valid_idx = []
+                    for i in range(len(detections)):
+                        box = detections.xyxy[i]
+                        w = box[2] - box[0]
+                        h = box[3] - box[1]
+                        c = float(detections.confidence[i]) if detections.confidence is not None else 1.0
+                        aspect_ratio = h / max(1.0, w)
+
+                        # Filtro de silhueta humana: elimina objetos horizontais (paletes, móveis, caixas)
+                        if h < 55 or w < 22:
+                            continue
+                        # Objetos estritamente horizontais (paletes, caixas, mesas) não são pessoas
+                        if aspect_ratio < 0.80:
+                            continue
+                        # Para confianças moderadas (0.28 a 0.45), exige proporção vertical típica de silhueta humana
+                        if c < 0.42 and aspect_ratio < 1.15:
+                            continue
+                        if c < 0.30:
+                            continue
+                        valid_idx.append(i)
+                    if len(valid_idx) < len(detections):
+                        detections = detections[valid_idx]
                 tracked = tracker.update_with_detections(detections)
+                raw_img = img.copy()
 
                 # Filter out unassigned tracks
                 if tracked.tracker_id is not None and len(tracked.tracker_id) > 0:
                     valid_mask = np.array([tid is not None for tid in tracked.tracker_id])
                     tracked = tracked[valid_mask]
+                if self.global_tracker is not None:
+                    self.global_tracker.set_visible(self.camera_id,
+                                                    [int(tid) for tid in tracked.tracker_id]
+                                                    if tracked.tracker_id is not None else [])
 
                 active_ids = set()
                 events_to_publish = []
@@ -273,7 +464,6 @@ class PortalWorker:
                             continue
                         tracker_id = int(tracker_id)
                         x1, y1, x2, y2 = [int(v) for v in box]
-
                         # Instance mask bottom center for precise stance/foot contact
                         if mask is not None and mask.any():
                             ys, xs = np.where(mask)
@@ -284,28 +474,144 @@ class PortalWorker:
                         else:
                             foot = ((x1 + x2) / (2 * width), y2 / height)
 
+                        # 1. Continuidade espacial: se o ByteTrack recriar o tracker_id para uma pessoa recente no mesmo local
+                        now_mono = time.monotonic()
+                        if tracker_id not in self.global_ids:
+                            # Procura rastro recente nos ultimos 10 segundos nessa mesma camera
+                            best_match_gid = None
+                            best_dist = 0.28
+                            for prev_tid, prev_data in list(self.recent_tracks.items()):
+                                if now_mono - prev_data['time'] > 10.0:
+                                    self.recent_tracks.pop(prev_tid, None)
+                                    continue
+                                if prev_tid == tracker_id:
+                                    continue
+                                candidate_gid = prev_data.get('global_id')
+                                if not candidate_gid or candidate_gid in {self.global_ids.get(t) for t in active_ids}:
+                                    continue
+                                pfoot = prev_data['foot']
+                                dist = ((foot[0] - pfoot[0]) ** 2 + (foot[1] - pfoot[1]) ** 2) ** 0.5
+                                if dist < best_dist:
+                                    best_dist = dist
+                                    best_match_gid = candidate_gid
+
+                            if best_match_gid:
+                                self.global_ids[tracker_id] = best_match_gid
+                                if self.global_tracker is not None:
+                                    with self.global_tracker.lock:
+                                        self.global_tracker.local[(self.camera_id, tracker_id)] = best_match_gid
+
+                        # Captura e salva foto do rosto/tronco periodicamente
+                        snap_url = None
+                        if tracker_id not in self.person_snapshots or time.monotonic() - self.last_snapshot_time.get(tracker_id, 0) > 12:
+                            snap_url = self._save_face_snapshot(raw_img, box, tracker_id, global_id=self.global_ids.get(tracker_id), mask=mask)
+                            self.last_snapshot_time[tracker_id] = time.monotonic()
+
+                        if self.encoder is not None and (tracker_id not in self.global_ids or
+                                time.monotonic() - self.last_encoded.get(tracker_id, 0) > 3):
+                            vector = self.encoder.encode(raw_img, box)
+                            if vector is not None:
+                                current_snap = snap_url or self.person_snapshots.get(tracker_id)
+                                identifier = self.global_tracker.observe(self.camera_id, tracker_id, vector,
+                                                                         position=foot, snapshot=current_snap)
+                                if identifier:
+                                    self.global_ids[tracker_id] = identifier
+                                    if current_snap:
+                                        self.person_snapshots[identifier] = current_snap
+                                        if self.global_tracker is not None:
+                                            self.global_tracker.set_snapshot(identifier, current_snap)
+                                self.last_encoded[tracker_id] = time.monotonic()
+                        global_id = self.global_ids.get(tracker_id)
+                        if global_id and tracker_id in self.person_snapshots and global_id not in self.person_snapshots:
+                            self.person_snapshots[global_id] = self.person_snapshots[tracker_id]
+
+                        # Armazena estado recente para continuidade se o ByteTrack oscilar
+                        self.recent_tracks[tracker_id] = {
+                            'global_id': global_id,
+                            'box': box,
+                            'foot': foot,
+                            'time': now_mono
+                        }
+
+                        if global_id and tracker_id in self.pending_passages:
+                            for event_type in self.pending_passages.pop(tracker_id):
+                                if self.global_tracker.passage(global_id, self.camera_id, event_type):
+                                    if event_type == 'ENTRY':
+                                        self.entries += 1
+                                    else:
+                                        self.exits += 1
+                                    events_to_publish.append((tracker_id, event_type, global_id, self.person_snapshots.get(global_id)))
+
                         active_ids.add(tracker_id)
                         inside = within_quad(foot, gate.quad)
                         start_distance = signed_distance(gate.entry, foot, midpoint(gate.confirmation))
                         lateral = segment_position(gate.entry, foot)
                         approaching = (-.1 <= start_distance < 0 and 0 <= lateral <= 1)
+
+                        # Supressão de objetos 100% estáticos (paletes, móveis, caixas paradas que não se movem)
+                        dq = self.track_positions.setdefault(tracker_id, deque(maxlen=60))
+                        dq.append((foot[0], foot[1]))
+                        if len(dq) >= 45:
+                            xs = [pt[0] for pt in dq]
+                            ys = [pt[1] for pt in dq]
+                            displacement = max(max(xs) - min(xs), max(ys) - min(ys))
+                            if displacement < 0.012 and not inside and not approaching:
+                                self.static_tracks.add(tracker_id)
+                            elif displacement > 0.035:
+                                self.static_tracks.discard(tracker_id)
+
+                        if tracker_id in self.static_tracks:
+                            continue
                         counted = gate.update(tracker_id, foot, self.frame_index)
                         reverse_counted = reverse_gate.update(tracker_id, foot, self.frame_index)
+
                         if counted:
-                            self.entries += 1
-                            events_to_publish.append((tracker_id, "ENTRY"))
+                            snap_crossing = self._save_face_snapshot(raw_img, box, tracker_id, global_id=global_id, mask=mask)
+                            accepted = True
+                            if self.global_tracker is not None:
+                                if global_id:
+                                    accepted = self.global_tracker.passage(global_id, self.camera_id, 'ENTRY')
+                                    if snap_crossing:
+                                        self.global_tracker.set_snapshot(global_id, snap_crossing)
+                                else:
+                                    self.pending_passages.setdefault(tracker_id, []).append('ENTRY')
+                                    accepted = False
+                            if accepted:
+                                self.entries += 1
+                                events_to_publish.append((tracker_id, "ENTRY", global_id, snap_crossing or self.person_snapshots.get(tracker_id)))
+
                         if reverse_counted:
-                            self.exits += 1
-                            events_to_publish.append((tracker_id, "EXIT"))
+                            snap_crossing = self._save_face_snapshot(raw_img, box, tracker_id, global_id=global_id, mask=mask)
+                            accepted = True
+                            if self.global_tracker is not None:
+                                if global_id:
+                                    accepted = self.global_tracker.passage(global_id, self.camera_id, 'EXIT')
+                                    if snap_crossing:
+                                        self.global_tracker.set_snapshot(global_id, snap_crossing)
+                                else:
+                                    self.pending_passages.setdefault(tracker_id, []).append('EXIT')
+                                    accepted = False
+                            if accepted:
+                                self.exits += 1
+                                events_to_publish.append((tracker_id, "EXIT", global_id, snap_crossing or self.person_snapshots.get(tracker_id)))
 
                         state = gate.tracks.get(tracker_id)
                         is_counted = state.counted if state else False
 
-                        tag = f"Pessoa #{tracker_id}"
+                        global_id = self.global_ids.get(tracker_id)
+                        if global_id:
+                            parts = global_id.split("-")
+                            if len(parts) >= 3 and parts[-1].isdigit():
+                                tag = f"ID #{int(parts[-1]):02d}"
+                            else:
+                                tag = f"ID #{global_id}"
+                        else:
+                            tag = f"ID #{tracker_id:02d}" if isinstance(tracker_id, int) else f"ID #{tracker_id}"
+
                         if is_counted:
-                            tag += " [OK]"
+                            tag += " · OK"
                         elif inside:
-                            tag += " [PORTAL]"
+                            tag += " · PORTAL"
                         labels.append(tag)
 
                         foot_color = (80, 211, 158) if is_counted else ((0, 190, 255) if (inside or approaching) else (180, 180, 180))
@@ -318,8 +624,13 @@ class PortalWorker:
                     self.armed = counts["armed"] + reverse_counts["armed"]
                     self.crossed = counts["crossed"] + reverse_counts["crossed"]
 
-                for tracker_id, event_type in events_to_publish:
-                    self._publish_event(tracker_id, event_type)
+                for item in events_to_publish:
+                    if len(item) == 4:
+                        t_id, ev_type, g_id, s_path = item
+                        self._publish_event(t_id, ev_type, g_id, snapshot_path=s_path)
+                    else:
+                        t_id, ev_type, g_id = item
+                        self._publish_event(t_id, ev_type, g_id)
 
                 # Draw instance segmentation masks, outlines, and label tags
                 if len(tracked) > 0:
@@ -341,10 +652,14 @@ class PortalWorker:
                             cv2.FONT_HERSHEY_SIMPLEX, 0.52, (90, 220, 170), 2)
                 cv2.putText(img, f"SEGMENTACAO YOLO11  |  DETECTADAS: {len(active_ids)}", (17, 58),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 233, 238), 1)
-                ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 78])
+                ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                self.frame_age_ms = max(0, (time.monotonic() - frame_at) * 1000)
                 if ok:
                     with self.lock:
                         self.frame = jpg.tobytes()
+                        self.frame_image = img.copy()
+                        self.frame_high_quality = None
+                        self.frame_high_index = -1
                         self.frame_index += 1
                         self.frame_times.append(time.monotonic())
                         self.people_visible = len(active_ids)
@@ -354,6 +669,8 @@ class PortalWorker:
         finally:
             if reader is not None:
                 reader.close()
+            if self.global_tracker is not None:
+                self.global_tracker.release_camera(self.camera_id)
             self.is_running = False
             if self.status != "error":
                 self.status = "stopped"

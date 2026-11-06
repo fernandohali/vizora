@@ -1,10 +1,12 @@
 """FastAPI - visão ao vivo com portal de entrada unidirecional."""
 import os
 import time
+import json
+from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
@@ -12,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 from app.vision.pipeline import CameraStreamWorker
 from app.vision.portal_worker import PortalWorker
 from app.vision.portal_counter import validate_lines, DEFAULT_ENTRY, DEFAULT_CONFIRM
+from app.vision.global_tracking import tracker_from_env
 
 app = FastAPI(title="UEFlux IA - Monitoramento do Portal", version="1.1.0")
 app.add_middleware(CORSMiddleware,
@@ -20,11 +23,81 @@ app.add_middleware(CORSMiddleware,
 
 active_workers: Dict[str, CameraStreamWorker] = {}
 portal_workers: Dict[str, PortalWorker] = {}
+global_tracker = tracker_from_env()
 PORTAL_SOURCE_ENV = {
     "cam-porta-1": "PORTA_1_RTSP_URL",
     "cam-porta-2": "PORTA_2_RTSP_URL",
     "cam-porta-3": "PORTA_3_RTSP_URL",
 }
+
+DEFAULT_CAMERA_GEOMETRIES: Dict[str, Dict[str, List[List[float]]]] = {
+    "cam-porta-1": {
+        "entry_line": [[0.9562, 0.6494], [0.7045, 0.5188]],
+        "confirmation_line": [[0.9113, 0.5012], [0.8523, 0.5041]],
+    },
+    "cam-porta-2": {
+        "entry_line": [[0.0049, 0.2178], [0.1914, 0.1809]],
+        "confirmation_line": [[0.0, 0.331], [0.3361, 0.6327]],
+    },
+    "cam-porta-3": {
+        "entry_line": [[0.3412, 0.3768], [0.4847, 0.4108]],
+        "confirmation_line": [[0.2994, 0.4756], [0.4907, 0.5355]],
+    },
+}
+
+
+def _geometry_store_path() -> Path:
+    return Path(os.getenv("SNAPSHOTS_DIR", "/app/data/snapshots")) / "portal_geometries.json"
+
+
+def _load_saved_geometries() -> Dict[str, Dict[str, List[List[float]]]]:
+    merged = {k: dict(v) for k, v in DEFAULT_CAMERA_GEOMETRIES.items()}
+    path = _geometry_store_path()
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for cam_id, geom in data.items():
+                    if isinstance(geom, dict) and "entry_line" in geom and "confirmation_line" in geom:
+                        merged[cam_id] = geom
+        except Exception:
+            pass
+    return merged
+
+
+def _save_camera_geometry(camera_id: str, entry_line: List[List[float]], confirmation_line: List[List[float]]) -> None:
+    try:
+        current = _load_saved_geometries()
+        current[camera_id] = {"entry_line": entry_line, "confirmation_line": confirmation_line}
+        path = _geometry_store_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+@app.on_event("startup")
+def auto_start_configured_portals():
+    saved_geoms = _load_saved_geometries()
+    for cam_id, env_name in PORTAL_SOURCE_ENV.items():
+        source = os.getenv(env_name, "").strip()
+        if not source or cam_id in portal_workers:
+            continue
+        geom = saved_geoms.get(cam_id, {})
+        entry_line = geom.get("entry_line") or [[DEFAULT_ENTRY[0][0], 0.78], [DEFAULT_ENTRY[1][0], 0.78]]
+        confirmation_line = geom.get("confirmation_line") or [[DEFAULT_CONFIRM[0][0], 0.71], [DEFAULT_CONFIRM[1][0], 0.71]]
+        worker = PortalWorker(
+            camera_id=cam_id,
+            source=source,
+            backend_url=os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events"),
+            model="yolo11n-seg.pt",
+            confidence=0.20,
+            entry_line=entry_line,
+            confirmation_line=confirmation_line,
+            global_tracker=global_tracker,
+        )
+        portal_workers[cam_id] = worker
+        worker.start()
 
 
 class CameraStartRequest(BaseModel):
@@ -89,6 +162,12 @@ class PortalGeometryRequest(BaseModel):
         return self
 
 
+class TrackingResolutionRequest(BaseModel):
+    camera_id: str
+    tracker_id: int
+    global_id: Optional[str] = None  # Omit to confirm a new person.
+
+
 @app.get("/health")
 def health():
     return {
@@ -102,6 +181,99 @@ def health():
 @app.get("/cameras")
 def list_cameras():
     return [worker.metrics() for worker in portal_workers.values()]
+
+
+@app.get("/cameras/{camera_id}")
+def get_camera_status(camera_id: str):
+    worker = portal_workers.get(camera_id) or active_workers.get(camera_id)
+    if not worker:
+        return {
+            "camera_id": camera_id,
+            "running": False,
+            "status": "offline",
+            "people_visible": 0,
+            "entries": 0,
+            "exits": 0,
+            "passages": 0,
+            "fps": 0,
+        }
+    return worker.metrics()
+
+
+@app.post("/tracking/reset")
+def reset_tracking():
+    global_tracker.reset()
+    for worker in portal_workers.values():
+        with worker.geometry_lock:
+            worker.global_ids.clear()
+            worker.recent_tracks.clear()
+            worker.person_snapshots.clear()
+            worker.last_encoded.clear()
+            worker.pending_passages.clear()
+    return {"message": "Sessão de rastreamento reiniciada com sucesso."}
+
+
+@app.get('/tracking')
+def tracking_status():
+    return global_tracker.snapshot()
+
+
+@app.get('/tracking/people')
+def tracking_people():
+    return global_tracker.get_people()
+
+
+@app.post('/tracking/people/{global_id}/remove')
+@app.delete('/tracking/people/{global_id}')
+def remove_tracked_person(global_id: str):
+    removed = global_tracker.remove_person(global_id)
+    for worker in portal_workers.values():
+        with worker.geometry_lock:
+            to_del = [tid for tid, gid in worker.global_ids.items() if gid == global_id]
+            for tid in to_del:
+                del worker.global_ids[tid]
+            worker.person_snapshots.pop(global_id, None)
+    return {'status': 'removed', 'global_id': global_id, 'success': removed}
+
+
+@app.get('/training/status')
+def get_training_status():
+    from app.training.train_yolo import prepare_yolo_dataset
+    meta_path = Path(os.getenv("SNAPSHOTS_DIR", "/app/data/snapshots")) / "training_negatives.json"
+    negatives = []
+    if meta_path.exists():
+        try:
+            negatives = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    dataset_prep = prepare_yolo_dataset(base_dir=os.getenv("SNAPSHOTS_DIR", "/app/data/snapshots"))
+    return {
+        "status": "ready" if len(negatives) > 0 else "awaiting_samples",
+        "total_negatives": len(negatives),
+        "dataset": dataset_prep,
+        "samples": negatives[-20:]
+    }
+
+
+@app.post('/training/start')
+def start_ai_training():
+    from app.training.train_yolo import train_background_calibration
+    try:
+        result = train_background_calibration(epochs=3)
+        return {"success": True, "result": result}
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@app.post('/tracking/resolve')
+def resolve_tracking(req: TrackingResolutionRequest):
+    try:
+        global_id = global_tracker.resolve(req.camera_id, req.tracker_id, req.global_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    worker = portal_workers.get(req.camera_id)
+    events = worker.apply_resolution(req.tracker_id, global_id) if worker else []
+    return {'global_id': global_id, 'counted_events': events}
 
 
 @app.get("/portal/configured-sources")
@@ -163,16 +335,24 @@ def portal_start(req: PortalRequest):
             "entry_line": req.entry_line, "confirmation_line": req.confirmation_line
         }:
             old.update_geometry(req.entry_line, req.confirmation_line)
+            _save_camera_geometry(req.camera_id, req.entry_line, req.confirmation_line)
         return old.metrics()
     if old:
         old.stop()
+    saved_geom = _load_saved_geometries().get(req.camera_id, {})
+    resolved_entry = req.entry_line or saved_geom.get("entry_line") or [[DEFAULT_ENTRY[0][0], req.entry_y], [DEFAULT_ENTRY[1][0], req.entry_y]]
+    resolved_confirm = req.confirmation_line or saved_geom.get("confirmation_line") or [[DEFAULT_CONFIRM[0][0], req.confirm_y], [DEFAULT_CONFIRM[1][0], req.confirm_y]]
+    if req.entry_line is not None and req.confirmation_line is not None:
+        _save_camera_geometry(req.camera_id, req.entry_line, req.confirmation_line)
     worker = PortalWorker(
         camera_id=req.camera_id, source=source,
         backend_url=os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events"),
         model=req.model_name, confidence=req.confidence,
         roi=req.roi, entry_y=req.entry_y, confirm_y=req.confirm_y,
-        entry_line=req.entry_line or [[DEFAULT_ENTRY[0][0], req.entry_y], [DEFAULT_ENTRY[1][0], req.entry_y]],
-        confirmation_line=req.confirmation_line or [[DEFAULT_CONFIRM[0][0], req.confirm_y], [DEFAULT_CONFIRM[1][0], req.confirm_y]])
+        entry_line=resolved_entry,
+        confirmation_line=resolved_confirm,
+        global_tracker=global_tracker,
+    )
     portal_workers[req.camera_id] = worker
     worker.start()
     return worker.metrics()
@@ -183,7 +363,9 @@ def update_portal_geometry(camera_id: str, req: PortalGeometryRequest):
     worker = portal_workers.get(camera_id)
     if not worker:
         raise HTTPException(404, "Câmera não iniciada")
-    return {"geometry": worker.update_geometry(req.entry_line, req.confirmation_line),
+    updated_geom = worker.update_geometry(req.entry_line, req.confirmation_line)
+    _save_camera_geometry(camera_id, req.entry_line, req.confirmation_line)
+    return {"geometry": updated_geom,
             "entries": worker.entries, "message": "Geometria aplicada sem reiniciar a câmera"}
 
 
@@ -196,14 +378,14 @@ def portal_status(camera_id: str):
 
 
 @app.get("/portal/{camera_id}/stream")
-def portal_stream(camera_id: str):
+def portal_stream(camera_id: str, quality: int = Query(default=95, ge=70, le=100)):
     worker = portal_workers.get(camera_id)
     if not worker:
         raise HTTPException(404, "Câmera não iniciada")
     def frames():
         last_index = -1
         while worker.is_running:
-            frame, index = worker.snapshot()
+            frame, index = worker.snapshot(quality)
             if frame is not None and index != last_index:
                 last_index = index
                 yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"

@@ -28,4 +28,19 @@ server.listen(config.port, async () => {
   console.log(`[UEFlux IA Backend] Servidor rodando na porta ${config.port}`);
   console.log(`[UEFlux IA Backend] Snapshots em: ${config.snapshotsDir}`);
   await initDatabase();
+  const retentionHours = Number(process.env.GLOBAL_ID_RETENTION_HOURS ?? '24');
+  if (Number.isFinite(retentionHours) && retentionHours > 0) {
+    const clearExpiredIds = async () => {
+      try {
+        await prisma.accessEvent.updateMany({
+          where: { globalId: { not: null }, timestamp: { lt: new Date(Date.now() - retentionHours * 3600000) } },
+          data: { globalId: null },
+        });
+      } catch (error) {
+        console.warn('[UEFlux IA Backend] Falha ao expirar IDs globais:', error);
+      }
+    };
+    await clearExpiredIds();
+    setInterval(() => { void clearExpiredIds(); }, 3600000).unref();
+  }
 });

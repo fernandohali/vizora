@@ -125,20 +125,22 @@ class DirectionalGate:
         if not state.armed:
             if approaching or crossed_entry or doorway_spawn:
                 state.armed = True
-                if doorway_spawn or crossed_entry:
+                if crossed_entry:
                     state.crossed = True
             else:
                 return False
 
         if not state.crossed:
-            if (inside and entry_d >= -MARGIN) or crossed_entry or (doorway_spawn and within_lateral):
+            if (inside and entry_d >= -MARGIN) or crossed_entry:
+                state.crossed = True
+            elif doorway_spawn and previous is not None and entry_d > prev_entry_d + 0.005:
                 state.crossed = True
             else:
                 return False
 
-        # Confirmation condition: must be armed and crossed, reaching confirmation line into room
+        # Confirmation condition: must be armed and crossed, reaching confirmation line into room with forward movement
         if (confirm_d >= -MARGIN or crossed_confirmation) and (-0.60 <= lateral_end <= 1.60):
-            if previous is not None or crossed_confirmation:
+            if crossed_confirmation or (previous is not None and confirm_d > prev_confirm_d + 0.006):
                 state.counted = True
                 return True
 

@@ -20,6 +20,8 @@ type Event = {
   camera?: { name?: string; location?: string };
   snapshotPath?: string;
   confidence?: number;
+  globalId?: string;
+  validated?: boolean;
 };
 
 type CameraInfo = { id: string; name: string; location?: string; status?: string };
@@ -223,9 +225,11 @@ export function EventHistory({ cameras }: { cameras: CameraInfo[] }) {
                       {event.eventType === 'ENTRY' ? <ArrowDownLeft size={12} /> : <ArrowUpRight size={12} />}
                       {event.eventType === 'ENTRY' ? 'Entrada' : 'Saída'}
                     </span>
+                    {!event.validated && <small> · legado, não validado</small>}
                   </td>
                   <td>
                     <div className="cam-name">{event.camera?.name || event.cameraId || 'Câmera'}</div>
+                    {event.globalId && <small>{event.globalId}</small>}
                   </td>
                   <td className="cam-loc">{event.camera?.location || '—'}</td>
                   <td className="time-cell">{formatTime(event.timestamp)}</td>

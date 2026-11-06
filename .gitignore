@@ -17,6 +17,8 @@ env/
 *.sqlite3
 *.db
 /data/*.db
+/data/*.jpg
+/data/portal-session-*.json
 /data/snapshots/*
 !/data/snapshots/.gitkeep
 

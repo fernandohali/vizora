@@ -4,7 +4,8 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Camera,
-  ChevronRight,
+  Maximize2,
+  Minimize2,
   Pause,
   Pencil,
   Play,
@@ -39,6 +40,9 @@ type CamStatus = {
   entries: number;
   exits: number;
   passages?: number;
+  fps?: number;
+  frame_age_ms?: number;
+  skipped_frames?: number;
 };
 
 function formatTime(value: string) {
@@ -176,9 +180,12 @@ function EditCameraModal({
 
 export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
   const [camStatus, setCamStatus] = useState<Record<string, CamStatus>>({});
+  const [globalStats, setGlobalStats] = useState<{ totalEntries: number; totalExits: number; estimatedOccupancy?: number } | null>(null);
+  const [tracking, setTracking] = useState<{ unique_people: number; estimated_occupancy: number; duplicates_avoided: number; uncertain_associations: unknown[] } | null>(null);
   const [playing, setPlaying] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [detailExpanded, setDetailExpanded] = useState(false);
   const [editingCam, setEditingCam] = useState<CameraInfo | null>(null);
   const [viewMode, setViewMode] = useState<'wall' | 'portal'>('wall');
 
@@ -219,6 +226,12 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
         }
       });
       setCamStatus(next);
+      const [statsResult, trackingResult] = await Promise.allSettled([
+        fetch(`${API_URL}/api/stats/realtime`).then(response => response.ok ? response.json() : null),
+        fetch(`${AI_URL}/tracking`).then(response => response.ok ? response.json() : null),
+      ]);
+      setGlobalStats(statsResult.status === 'fulfilled' ? statsResult.value : null);
+      setTracking(trackingResult.status === 'fulfilled' ? trackingResult.value : null);
       setPlaying((prev) => {
         const updated = new Set(prev);
         Object.entries(next).forEach(([id, s]) => {
@@ -252,7 +265,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
     }
   }, [activeId, editingCam]);
 
-  const streamFor = (id: string) => `${AI_URL}/portal/${encodeURIComponent(id)}/stream`;
+  const streamFor = (id: string, highQuality = false) => `${AI_URL}/portal/${encodeURIComponent(id)}/stream${highQuality ? '?quality=99' : ''}`;
   const statusFor = (id: string) => camStatus[id];
 
   const togglePlay = async (id: string) => {
@@ -321,7 +334,9 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
             <MetricCard label="Câmeras cadastradas" value={visibleCameras.length} note="Total cadastradas no sistema" icon={<Camera size={19} />} tone="blue" trend="CADASTRADAS" />
             <MetricCard label="Em monitoramento" value={Object.values(camStatus).filter((s) => s.running).length} note="Sinal ativo e processamento" icon={<Video size={19} />} tone="mint" trend="MONITORAMENTO" />
             <MetricCard label="Pessoas visíveis" value={Object.values(camStatus).reduce((acc, s) => acc + (s.people_visible ?? 0), 0)} note="Detecções nas câmeras ativas" icon={<Users size={19} />} tone="blue" trend="AO VIVO" />
-            <MetricCard label="Entradas hoje" value={Object.values(camStatus).reduce((acc, s) => acc + (s.entries ?? 0), 0)} note="Registradas nas câmeras hoje" icon={<ArrowDownLeft size={19} />} tone="orange" trend="ENTRADAS" />
+            <MetricCard label="Entradas hoje" value={globalStats?.totalEntries ?? Object.values(camStatus).reduce((acc, s) => acc + (s.entries ?? 0), 0)} note="Eventos persistidos no sistema" icon={<ArrowDownLeft size={19} />} tone="orange" trend="ENTRADAS" />
+            <MetricCard label="Pessoas únicas na sessão" value={tracking?.unique_people ?? '—'} note="IDs globais estimados" icon={<Users size={19} />} tone="blue" trend="ESTIMATIVA" />
+            <MetricCard label="Ocupação estimada" value={Math.max(Object.values(camStatus).reduce((acc, s) => acc + (s.people_visible ?? 0), 0), globalStats?.estimatedOccupancy ?? tracking?.estimated_occupancy ?? 0)} note="Pessoas estimadas no local" icon={<Activity size={19} />} tone="mint" trend="AO VIVO" />
           </div>
 
           <div className="camera-grid">
@@ -358,8 +373,8 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                         >
                           {isPlaying ? <Pause size={14} /> : <Play size={14} />}
                         </button>
-                        <button className="icon-button" onClick={() => setActiveId(cam.id)} title="Ver detalhes">
-                          <ChevronRight size={14} />
+                        <button className="icon-button" onClick={() => setActiveId(cam.id)} title="Ampliar câmera">
+                          <Maximize2 size={14} />
                         </button>
                       </div>
                     </div>
@@ -410,7 +425,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                           {online ? (st?.running ? 'Monitorando' : 'Sinal ativo') : 'Offline'}
                         </span>
                         <span className="divider">·</span>
-                        <span className="updated">{st ? `Último quadro: ${formatTime(new Date().toISOString())}` : '—'}</span>
+                        <span className="updated">{st ? `${st.fps ?? 0} fps · atraso interno ${st.frame_age_ms ?? 0} ms · ${st.skipped_frames ?? 0} quadros ignorados` : '—'}</span>
                       </div>
                     </div>
                   </article>
@@ -423,7 +438,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
 
       {activeId && (
         <div className="camera-detail-overlay" onClick={() => setActiveId(null)}>
-          <div className="camera-detail-panel" onClick={(e) => e.stopPropagation()}>
+          <div className={`camera-detail-panel ${detailExpanded ? 'expanded' : ''}`} onClick={(e) => e.stopPropagation()}>
             <div className="detail-header">
               <div className="detail-title-group">
                 <div className="detail-icon-wrap">
@@ -447,6 +462,14 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                 </div>
               </div>
               <button
+                className="expand-detail"
+                onClick={() => setDetailExpanded(value => !value)}
+                aria-label={detailExpanded ? 'Reduzir tamanho da câmera' : 'Ampliar câmera'}
+                title={detailExpanded ? 'Reduzir' : 'Ampliar'}
+              >
+                {detailExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              </button>
+              <button
                 className="close-detail"
                 onClick={() => setActiveId(null)}
                 aria-label="Fechar modal"
@@ -461,7 +484,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                 {isDetailLive ? (
                   <div className="detail-video-inner">
                     <img
-                      src={streamFor(activeId)}
+                      src={streamFor(activeId, true)}
                       alt={`Vídeo ao vivo - ${activeCam?.name || activeId}`}
                       className="detail-video-img"
                     />
@@ -493,7 +516,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                 <div className="detail-metric-card">
                   <div className="metric-meta">
                     <span className="metric-icon-small blue"><Users size={14} /></span>
-                    <span className="label">Pessoas</span>
+                    <span className="label">Pessoas visíveis</span>
                   </div>
                   <div className="value">{activeStatus?.people_visible ?? 0}</div>
                 </div>

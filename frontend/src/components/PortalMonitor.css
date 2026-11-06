@@ -48,7 +48,7 @@
 .portal-error{background:#342320;color:#f7b9a6}.portal-success{background:#153129;color:#98e7ca}.portal-pending{background:#33291b;color:#eec58f}
 .portal-help{color:#91a4b5;font-size:11px;line-height:1.55;margin:0}
 .portal-preview-column>.portal-help{margin:0 0 7px}
-.cameras-panel .camera-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.cameras-panel .camera-grid{grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}
 @media(max-width:1120px){.portal-layout{grid-template-columns:1fr}.portal-controls{max-width:none}}
-@media(max-width:600px){.cameras-panel .camera-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.cameras-panel .camera-grid{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}}
 @media(max-width:520px){.portal-subtitle{font-size:11px}.portal-legend{gap:10px;font-size:10px}.portal-config-heading{align-items:start;flex-direction:column;gap:4px}.portal-config-heading small{text-align:left}.portal-controls{padding:12px}.portal-metrics div{min-height:78px}.portal-metrics small{font-size:10px}.portal-editor-actions button{flex:1}.portal-line-label{font-size:10px}.portal-edit-label{font-size:8px}}

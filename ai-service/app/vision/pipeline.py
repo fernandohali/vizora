@@ -96,7 +96,7 @@ class CameraStreamWorker:
         timestamp_str = datetime.utcnow().strftime("%Y%m%d_%H%M%S_%f")[:19]
         filename = f"{self.camera_id}_{event_type}_{timestamp_str}.jpg"
         filepath = self.snapshots_dir / filename
-        cv2.imwrite(str(filepath), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        cv2.imwrite(str(filepath), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
         return f"/snapshots/{filename}"
 
     def _dispatch_event(self, event_type: str, tracker_id: Optional[int], snapshot_url: Optional[str]):

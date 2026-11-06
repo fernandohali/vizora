@@ -8,7 +8,7 @@ statsRouter.get('/realtime', async (req, res) => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    const [entriesCount, exitsCount, onlineCameras, totalCameras] = await Promise.all([
+    const [entriesCount, exitsCount, onlineCameras, totalCameras, uniqueGroups] = await Promise.all([
       prisma.accessEvent.count({
         where: { eventType: 'ENTRY', timestamp: { gte: today } },
       }),
@@ -21,6 +21,10 @@ statsRouter.get('/realtime', async (req, res) => {
       prisma.camera.count({
         where: { enabled: true },
       }),
+      prisma.accessEvent.groupBy({
+        by: ['globalId'],
+        where: { timestamp: { gte: today }, globalId: { not: null } },
+      }),
     ]);
 
     const estimatedOccupancy = Math.max(0, entriesCount - exitsCount);
@@ -28,6 +32,7 @@ statsRouter.get('/realtime', async (req, res) => {
     return res.json({
       totalEntries: entriesCount,
       totalExits: exitsCount,
+      uniquePeople: uniqueGroups.length,
       estimatedOccupancy,
       onlineCameras,
       totalCameras,

@@ -39,6 +39,8 @@ model AccessEvent {
   id           Int        @id @default(autoincrement())
   cameraId     String
   trackerId    Int?       // ID numérico temporário gerado pelo ByteTrack
+  globalId     String?
+  validated    Boolean    @default(false)
   eventType    EventType  // ENTRY ou EXIT
   confidence   Float?
   snapshotPath String?    // URL ou caminho do snapshot do momento
@@ -48,6 +50,7 @@ model AccessEvent {
 
   @@index([cameraId, timestamp])
   @@index([timestamp])
+  @@index([globalId, timestamp])
   @@map("access_events")
 }
 
