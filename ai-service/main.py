@@ -65,10 +65,20 @@ def _load_saved_geometries() -> Dict[str, Dict[str, List[List[float]]]]:
     return merged
 
 
-def _save_camera_geometry(camera_id: str, entry_line: List[List[float]], confirmation_line: List[List[float]]) -> None:
+def _save_camera_geometry(
+    camera_id: str,
+    entry_line: List[List[float]],
+    confirmation_line: List[List[float]],
+    source: Optional[str] = None,
+) -> None:
     try:
         current = _load_saved_geometries()
-        current[camera_id] = {"entry_line": entry_line, "confirmation_line": confirmation_line}
+        prev = current.get(camera_id, {})
+        resolved_source = source if source else prev.get("source")
+        entry_data = {"entry_line": entry_line, "confirmation_line": confirmation_line}
+        if resolved_source:
+            entry_data["source"] = resolved_source
+        current[camera_id] = entry_data
         path = _geometry_store_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(current, indent=2), encoding="utf-8")
@@ -80,10 +90,10 @@ def _save_camera_geometry(camera_id: str, entry_line: List[List[float]], confirm
 def auto_start_configured_portals():
     saved_geoms = _load_saved_geometries()
     for cam_id, env_name in PORTAL_SOURCE_ENV.items():
-        source = os.getenv(env_name, "").strip()
+        geom = saved_geoms.get(cam_id, {})
+        source = (os.getenv(env_name, "").strip() or str(geom.get("source", "")).strip())
         if not source or cam_id in portal_workers:
             continue
-        geom = saved_geoms.get(cam_id, {})
         entry_line = geom.get("entry_line") or [[DEFAULT_ENTRY[0][0], 0.78], [DEFAULT_ENTRY[1][0], 0.78]]
         confirmation_line = geom.get("confirmation_line") or [[DEFAULT_CONFIRM[0][0], 0.71], [DEFAULT_CONFIRM[1][0], 0.71]]
         worker = PortalWorker(
@@ -278,7 +288,11 @@ def resolve_tracking(req: TrackingResolutionRequest):
 
 @app.get("/portal/configured-sources")
 def configured_portal_sources():
-    return {camera_id: bool(os.getenv(env_name)) for camera_id, env_name in PORTAL_SOURCE_ENV.items()}
+    saved_geoms = _load_saved_geometries()
+    return {
+        camera_id: bool(os.getenv(env_name) or saved_geoms.get(camera_id, {}).get("source"))
+        for camera_id, env_name in PORTAL_SOURCE_ENV.items()
+    }
 
 
 @app.post("/cameras/start")
@@ -323,7 +337,8 @@ def stop_camera(camera_id: str):
 
 @app.post("/portal/start")
 def portal_start(req: PortalRequest):
-    source = req.source or os.getenv(PORTAL_SOURCE_ENV.get(req.camera_id, ""), "")
+    saved_geom = _load_saved_geometries().get(req.camera_id, {})
+    source = req.source or os.getenv(PORTAL_SOURCE_ENV.get(req.camera_id, ""), "") or str(saved_geom.get("source", ""))
     parsed = urlparse(source)
     if parsed.scheme not in ("rtsp", "rtmp", "http", "https", "file"):
         raise HTTPException(400, "Fonte de vídeo não configurada para esta câmera")
@@ -335,15 +350,13 @@ def portal_start(req: PortalRequest):
             "entry_line": req.entry_line, "confirmation_line": req.confirmation_line
         }:
             old.update_geometry(req.entry_line, req.confirmation_line)
-            _save_camera_geometry(req.camera_id, req.entry_line, req.confirmation_line)
+            _save_camera_geometry(req.camera_id, req.entry_line, req.confirmation_line, source=source)
         return old.metrics()
     if old:
         old.stop()
-    saved_geom = _load_saved_geometries().get(req.camera_id, {})
     resolved_entry = req.entry_line or saved_geom.get("entry_line") or [[DEFAULT_ENTRY[0][0], req.entry_y], [DEFAULT_ENTRY[1][0], req.entry_y]]
     resolved_confirm = req.confirmation_line or saved_geom.get("confirmation_line") or [[DEFAULT_CONFIRM[0][0], req.confirm_y], [DEFAULT_CONFIRM[1][0], req.confirm_y]]
-    if req.entry_line is not None and req.confirmation_line is not None:
-        _save_camera_geometry(req.camera_id, req.entry_line, req.confirmation_line)
+    _save_camera_geometry(req.camera_id, resolved_entry, resolved_confirm, source=source)
     worker = PortalWorker(
         camera_id=req.camera_id, source=source,
         backend_url=os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events"),

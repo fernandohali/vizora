@@ -76,6 +76,36 @@ class GlobalTrackingTests(unittest.TestCase):
         self.assertEqual(first, self.tracker.identity('b', 3))
         self.assertNotIn(('b', 3), self.tracker.pending)
 
+    def test_face_vector_reassociates_same_person_despite_posture_change(self):
+        face_a = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        first = self.tracker.observe(
+            'a', 1, self.alice, at=100, position=(0.5, 0.5),
+            face_vector=face_a, has_face=True, snapshot='/snapshots/face_a.jpg'
+        )
+        self.tracker.set_visible('a', {2})
+        second = self.tracker.observe(
+            'a', 2, self.bob, at=105, position=(0.55, 0.52),
+            face_vector=face_a, has_face=True
+        )
+        self.assertEqual(first, second)
+
+    def test_get_people_excludes_unconfirmed_non_face_objects(self):
+        # Detecção sem passagem e sem rosto validado (ex.: guarda-chuva ou cadeira) não entra em Pessoas Salvas
+        obj_id = self.tracker.observe('a', 10, self.alice, at=100, has_face=False)
+        self.assertIsNotNone(obj_id)
+        self.assertEqual(len(self.tracker.get_people(at=101)), 0)
+
+        # Quando um rosto real é validado ou ocorre passagem no portal, entra em Pessoas Salvas
+        face_vec = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+        person_id = self.tracker.observe(
+            'a', 11, self.bob, at=100,
+            face_vector=face_vec, has_face=True, snapshot='/snapshots/face_real.jpg'
+        )
+        people = self.tracker.get_people(at=101)
+        self.assertEqual(len(people), 1)
+        self.assertEqual(people[0]['id'], person_id)
+        self.assertTrue(people[0]['has_face'])
+
 
 if __name__ == '__main__':
     unittest.main()
