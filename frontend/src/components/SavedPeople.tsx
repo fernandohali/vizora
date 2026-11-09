@@ -23,7 +23,7 @@ import {
 import './SavedPeople.css';
 
 const API_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:4000`;
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8001`;
 const LABELS_STORAGE_KEY = 'ueflux_person_labels_v1';
 const NOTES_STORAGE_KEY = 'ueflux_person_notes_v1';
 
@@ -211,7 +211,8 @@ export function SavedPeople({ cameras }: { cameras: CameraInfo[] }) {
           }
         } else {
           const hasLabel = Boolean(labels[id]);
-          const hasConfirmedActivity = (aiP.visits > 0) || Boolean(aiP.entered) || (aiP.history && aiP.history.length > 0) || Boolean(snap);
+          const hasVerifiedFace = Boolean(aiP.has_face) && Boolean(snap);
+          const hasConfirmedActivity = (aiP.visits > 0) || Boolean(aiP.entered) || (aiP.history && aiP.history.length > 0) || hasVerifiedFace;
           if (hasLabel || hasConfirmedActivity) {
             mergedMap.set(id, {
               id,
@@ -221,7 +222,7 @@ export function SavedPeople({ cameras }: { cameras: CameraInfo[] }) {
               lastCamera: camName,
               lastCameraId: aiP.last_camera,
               entered: Boolean(aiP.entered),
-              visits: aiP.visits || 1,
+              visits: aiP.visits ?? 0,
               lastEventType: aiP.last_event || (aiP.entered ? 'ENTRY' : 'EXIT'),
               lastSnapshot: snap || null,
               hasSnapshot: Boolean(snap),
@@ -779,7 +780,11 @@ export function SavedPeople({ cameras }: { cameras: CameraInfo[] }) {
                     </div>
                     <div className="sp-detail-item">
                       <span className="sp-detail-label">Passagens</span>
-                      <span className="sp-detail-val">{person.visits || 1} {person.visits === 1 ? 'entrada' : 'entradas'}</span>
+                      <span className="sp-detail-val">
+                        {person.visits > 0
+                          ? `${person.visits} ${person.visits === 1 ? 'entrada' : 'entradas'}`
+                          : 'Rosto identificado'}
+                      </span>
                     </div>
                     <div className="sp-detail-item">
                       <span className="sp-detail-label">Rosto registrado</span>
@@ -1132,7 +1137,7 @@ export function SavedPeople({ cameras }: { cameras: CameraInfo[] }) {
 
                   <div className="sp-bio-field">
                     <span className="sp-bio-label">Vetor Visual (Embedding)</span>
-                    <strong className="sp-bio-val">512D ResNet18 + HSV</strong>
+                    <strong className="sp-bio-val">SFace 128D + ResNet18 512D</strong>
                   </div>
 
                   <div className="sp-bio-field">
@@ -1163,7 +1168,11 @@ export function SavedPeople({ cameras }: { cameras: CameraInfo[] }) {
 
                   <div className="sp-bio-field">
                     <span className="sp-bio-label">Total de Entradas</span>
-                    <strong className="sp-bio-val">{selectedPerson.visits || 1} passagens confirmadas</strong>
+                    <strong className="sp-bio-val">
+                      {selectedPerson.visits > 0
+                        ? `${selectedPerson.visits} ${selectedPerson.visits === 1 ? 'passagem confirmada' : 'passagens confirmadas'}`
+                        : '0 passagens (apenas rosto identificado)'}
+                    </strong>
                   </div>
                 </div>
               </div>

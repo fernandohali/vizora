@@ -21,7 +21,7 @@ import { savePortalCamera, usePortalCamerasList, type PortalCameraItem } from '.
 import { PortalMonitor } from './PortalMonitor';
 import { MetricCard } from './MetricCard';
 
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8001`;
 const API_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:4000`;
 
 type CameraInfo = {
@@ -214,13 +214,16 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
   const pollStatus = useCallback(async () => {
     setLoading(true);
     try {
+      const configuredResponse = await fetch(`${AI_URL}/portal/configured-sources`, { signal: AbortSignal.timeout(3000) });
+      const configuredSources: Record<string, boolean> = configuredResponse.ok ? await configuredResponse.json() : {};
+      const configuredCameras = visibleCameras.filter((cam) => configuredSources[cam.id]);
       const results = await Promise.allSettled(
-        visibleCameras.map((cam) =>
+        configuredCameras.map((cam) =>
           fetch(`${AI_URL}/portal/${encodeURIComponent(cam.id)}/status`, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok ? r.json() : null)
         )
       );
       const next: Record<string, CamStatus> = {};
-      visibleCameras.forEach((cam, i) => {
+      configuredCameras.forEach((cam, i) => {
         if (results[i].status === 'fulfilled' && results[i].value) {
           next[cam.id] = results[i].value as CamStatus;
         }

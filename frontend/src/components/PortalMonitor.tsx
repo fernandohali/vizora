@@ -4,7 +4,7 @@ import { DEFAULT_GEOMETRY, PortalGeometryEditor, validateGeometry, type PortalGe
 import { PORTAL_CAMERAS, usePortalCamerasList } from './portalCameras';
 import './PortalMonitor.css';
 
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8001`;
 const KEY_PREFIX = 'ueflux-portal-geometry-v1-';
 const INITIAL_CAMERA = PORTAL_CAMERAS[0].id;
 
@@ -12,7 +12,7 @@ type Status = {
   camera_id: string; running: boolean; status: string;
   entries: number; exits?: number; passages?: number;
   people_visible: number; processed_frames: number;
-  fps?: number; model?: string;
+  fps?: number; model?: string; inference_provider?: string; decoder_acceleration?: string; processing_resolution?: string; appearance_provider?: string;
   armed?: number; crossed?: number; error?: string;
   geometry?: PortalGeometry;
 };
@@ -29,8 +29,22 @@ const storedGeometry = (id: string): PortalGeometry => {
   return clone(DEFAULT_GEOMETRY);
 };
 
+const SOURCES_STORAGE_KEY = 'ueflux-portal-sources-v1';
+const DEFAULT_PORTAL_SOURCES: Record<string, string> = {
+  'cam-porta-1': 'https://www.youtube.com/watch?v=hMWSUCXkj6w',
+  'cam-porta-2': 'https://www.youtube.com/watch?v=huYIgYbYQgM',
+};
+
 export function PortalMonitor() {
-  const [sources, setSources] = useState<Record<string, string>>({});
+  const [sources, setSources] = useState<Record<string, string>>(() => {
+    try {
+      const saved = window.localStorage.getItem(SOURCES_STORAGE_KEY);
+      const parsed = saved ? JSON.parse(saved) : {};
+      return { ...DEFAULT_PORTAL_SOURCES, ...parsed };
+    } catch {
+      return { ...DEFAULT_PORTAL_SOURCES };
+    }
+  });
   const [serverSources, setServerSources] = useState<Record<string, boolean>>({});
   const [cameraId, setCameraId] = useState<string>(INITIAL_CAMERA);
   const [activeId, setActiveId] = useState<string>(INITIAL_CAMERA);
@@ -67,7 +81,7 @@ export function PortalMonitor() {
           if (mounted) setStatus(next);
         }
       } catch {
-        if (mounted) setError('Não foi possível acessar o serviço Python na porta 8000.');
+        if (mounted) setError('Não foi possível acessar o serviço Python na porta 8001.');
       }
     }
     void poll();
@@ -205,12 +219,21 @@ export function PortalMonitor() {
         </div>
         <label>Câmera<select value={cameraId} onChange={e => switchCamera(e.target.value)} disabled={busy}>{portalList.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <div className="portal-camera-address"><span>{source ? 'Fonte preenchida nesta sessão' : serverSources[cameraId] ? 'RTSP configurado no servidor' : 'Fonte RTSP ainda não configurada'}</span></div>
-        <label>Fonte do vídeo <small>Opcional: deixe vazio para usar o canal configurado no servidor</small><input value={source} onChange={e => setSources(previous => ({ ...previous, [cameraId]: e.target.value }))} placeholder="URL RTSP alternativa" disabled={running} autoComplete="off" /></label>
+        <label>Fonte do vídeo <small>Opcional: deixe vazio para usar o canal configurado no servidor</small><input value={source} onChange={e => { const val = e.target.value; setSources(previous => { const next = { ...previous, [cameraId]: val }; try { window.localStorage.setItem(SOURCES_STORAGE_KEY, JSON.stringify(next)); } catch {} return next; }); }} placeholder="URL RTSP alternativa" disabled={running} autoComplete="off" /></label>
         <div className="portal-actions">
           <button type="button" onClick={() => void start()} disabled={running || busy || !hasSource || (editing && Boolean(geometryError))}><Play size={14} /> Iniciar teste</button>
           <button type="button" onClick={() => void stop()} disabled={!running || busy}><Square size={14} /> Parar</button>
         </div>
-        <div className="portal-runtime">Estado: <strong>{status?.status ?? 'aguardando'}</strong><span>·</span> Velocidade: <strong>{status?.fps ?? 0} fps</strong><span>·</span> Modelo: <strong>{status?.model ? (status.model.includes('openvino') ? `${status.model.replace('_openvino_model', '')} · OpenVINO` : status.model) : 'YOLO11-seg'}</strong><span>·</span> Quadros: <strong>{status?.processed_frames ?? 0}</strong></div>
+        <div className="portal-runtime">
+          Estado: <strong>{status?.status ?? 'aguardando'}</strong>
+          <span>·</span> Velocidade: <strong>{status?.fps ?? 0} fps</strong>
+          <span>·</span> Modelo: <strong>{status?.model ? (status.model.includes('openvino') ? `${status.model.replace('_openvino_model', '')} · OpenVINO` : status.model) : 'YOLO11-seg'}</strong>
+          <span>·</span> Execução: <strong>{status?.inference_provider === 'DmlExecutionProvider' ? 'GPU · DirectML' : status?.inference_provider ?? 'aguardando'}</strong>
+          <span>·</span> IDs: <strong>{status?.appearance_provider ?? 'aguardando'}</strong>
+          <span>·</span> Vídeo: <strong>{status?.decoder_acceleration ?? 'aguardando'}</strong>
+          <span>·</span> Resolução IA: <strong>{status?.processing_resolution ?? 'aguardando'}</strong>
+          <span>·</span> Quadros: <strong>{status?.processed_frames ?? 0}</strong>
+        </div>
         {status?.error && !error && <p className="portal-error" role="alert">{status.error}</p>}
         <p className="portal-help">As linhas são salvas neste navegador por câmera. Com o teste ativo, Aplicar atualiza a contagem imediatamente.</p>
       </div>

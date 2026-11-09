@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import './GlobalTracking.css';
 
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8001`;
 
 type Observation = {
   global_id: string;
@@ -234,7 +234,7 @@ export function GlobalTracking() {
               const isOnline = status.running || status.fps > 0;
               const hasVisiblePeople = status.people_visible > 0;
               const hasPending = (status.pending_passages ?? 0) > 0;
-              const latencyClass = status.frame_age_ms > 800 ? 'latency-high' : status.frame_age_ms > 450 ? 'latency-med' : 'latency-low';
+              const latencyClass = (status.frame_age_ms ?? 0) > 800 ? 'latency-high' : (status.frame_age_ms ?? 0) > 450 ? 'latency-med' : 'latency-low';
 
               return (
                 <div className="gt-area-card" key={status.camera_id}>
@@ -259,14 +259,14 @@ export function GlobalTracking() {
 
                   <div className="gt-area-telemetry">
                     <span className="gt-telem-tag" title="Quadros por segundo processados">
-                      <Video size={11} /> {status.fps.toFixed(1)} fps
+                      <Video size={11} /> {(status.fps ?? 0).toFixed(1)} fps
                     </span>
                     <span className={`gt-telem-tag ${latencyClass}`} title="Atraso de processamento de quadros">
-                      <Clock size={11} /> {status.frame_age_ms} ms
+                      <Clock size={11} /> {(status.frame_age_ms ?? 0)} ms
                     </span>
                     <span
                       className="gt-telem-tag pipeline"
-                      title={`${status.skipped_frames.toLocaleString('pt-BR')} quadros adaptados para manter tempo real sem atraso acumulado`}
+                      title={`${((status.skipped_frames ?? 0)).toLocaleString('pt-BR')} quadros adaptados para manter tempo real sem atraso acumulado`}
                     >
                       <Activity size={11} /> Fluxo estável
                     </span>

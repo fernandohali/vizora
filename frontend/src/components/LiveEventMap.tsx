@@ -1,26 +1,41 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  Compass,
-  Layers,
   Flame,
   Video,
   Users,
-  ArrowDownLeft,
-  ArrowUpRight,
   Maximize2,
   Minimize2,
   ShieldCheck,
   X,
   Play,
-  RefreshCw,
   Eye,
   Radio,
-  Sparkles,
   Box,
-  CheckCircle2,
   Wifi,
   WifiOff,
+  RotateCcw,
+  Move,
+  MousePointer,
+  MapPin,
+  Activity,
+  Focus,
+  Camera,
+  Sun,
+  Moon,
+  Sliders,
+  Save,
+  CheckCircle2,
+  Layers,
+  ChevronRight,
+  ChevronLeft,
+  Navigation,
 } from 'lucide-react';
+import {
+  Fentec3DScene,
+  MonitoringCameraConfig,
+  CameraLiveTelemetry,
+  CameraViewTarget,
+} from './Fentec3DScene';
 import './LiveEventMap.css';
 
 interface LiveEventMapProps {
@@ -43,7 +58,7 @@ interface LiveEventMapProps {
   portalLive: Record<string, { running: boolean; people: number }>;
 }
 
-export type MapMode = 'blueprint' | 'heatmap' | 'flow';
+export type MapMode = 'fentec-dark' | 'fentec-light' | 'render-3d' | 'heatmap' | 'flow';
 
 interface CameraDetailMetrics {
   camera_id: string;
@@ -60,1585 +75,1384 @@ interface CameraDetailMetrics {
   processed_frames: number;
   frame_age_ms?: number;
   model?: string;
+  inference_provider?: string;
 }
 
-interface SectorData {
+interface SectorDefinition {
   id: string;
   code: string;
   name: string;
   subtitle: string;
-  capacity: number;
-  camId?: string;
-  camLabel?: string;
-  baseWeight: number;
   color: string;
-  accentBg: string;
-  areaSqm: number;
-  anchorPoints: Array<[number, number]>;
+  centerX: number;
+  centerY: number;
+  zoomDistance: number;
+  azimuthDeg: number;
+  polarDeg: number;
+  highlights: string[];
 }
 
-const SECTORS: SectorData[] = [
+const STORAGE_KEY_CAMERAS = 'ueflux_fentec2026_cameras_v4';
+
+// Fontes de vídeo padrão para inicialização das câmeras físicas de IA
+const DEFAULT_PHYSICAL_SOURCES: Record<string, { label: string; sourceUrl: string }> = {
+  'cam-porta-1': {
+    label: 'Worker IA #1 (cam-porta-1)',
+    sourceUrl: 'https://www.youtube.com/watch?v=hMWSUCXkj6w',
+  },
+  'cam-porta-2': {
+    label: 'Worker IA #2 (cam-porta-2)',
+    sourceUrl: 'https://www.youtube.com/watch?v=huYIgYbYQgM',
+  },
+  'cam-porta-3': {
+    label: 'Worker IA #3 (cam-porta-3)',
+    sourceUrl: 'https://www.youtube.com/watch?v=huYIgYbYQgM',
+  },
+};
+
+// Configuração inicial oficial das 6 Câmeras de Monitoramento FENTEC 2026
+const INITIAL_6_CAMERAS: MonitoringCameraConfig[] = [
   {
-    id: 'entrance',
-    code: 'SETOR A1',
-    name: 'Entrada Principal & Credenciamento',
-    subtitle: 'Portaria, Catracas & Linha Virtual IA',
-    capacity: 60,
-    camId: 'cam-porta-1',
-    camLabel: 'CAM-01',
-    baseWeight: 0.20,
+    id: 'cam-01',
+    code: 'CAM-01',
+    name: 'Câmera 01 — Portão 2 (Esquerda)',
+    locationLabel: 'Portão 2 (Região Esquerda) · Entrada Principal',
+    sectorId: 'sec-portal-oeste',
+    x: 295,
+    y: 1170,
+    height: 6.0,
+    yaw: 10,
+    pitch: -22,
+    fov: 62,
+    range: 410,
     color: '#38bdf8',
-    accentBg: 'rgba(56, 189, 248, 0.12)',
-    areaSqm: 210,
-    anchorPoints: [
-      [145, 455],
-      [195, 445],
-      [235, 468],
-      [165, 490],
-      [215, 502],
-      [120, 475],
-      [255, 440],
-      [180, 420],
+    physicalCamId: 'cam-porta-1',
+  },
+  {
+    id: 'cam-02',
+    code: 'CAM-02',
+    name: 'Câmera 02 — Portão da Direita (Leste)',
+    locationLabel: 'Portão da Direita · Direcionada para a Direita',
+    sectorId: 'sec-exposicao-leste',
+    x: 2435,
+    y: 1465,
+    height: 6.0,
+    yaw: 10,
+    pitch: -22,
+    fov: 60,
+    range: 380,
+    color: '#a855f7',
+    physicalCamId: 'cam-porta-2',
+  },
+  {
+    id: 'cam-03',
+    code: 'CAM-03',
+    name: 'Câmera 03 — Portão da Direita (Oeste)',
+    locationLabel: 'Portão da Direita · Direcionada para a Esquerda',
+    sectorId: 'sec-exposicao-leste',
+    x: 2325,
+    y: 1505,
+    height: 6.0,
+    yaw: 190,
+    pitch: -22,
+    fov: 64,
+    range: 430,
+    color: '#f59e0b',
+    physicalCamId: 'cam-porta-3',
+  },
+  {
+    id: 'cam-04',
+    code: 'CAM-04',
+    name: 'Câmera 04 — Região da Sala 5 / Games',
+    locationLabel: 'Pavilhão Sala 5 · Direcionada para Área de Games',
+    sectorId: 'sec-games-agro',
+    x: 965,
+    y: 575,
+    height: 5.5,
+    yaw: 348,
+    pitch: -24,
+    fov: 62,
+    range: 340,
+    color: '#10b981',
+    physicalCamId: '',
+  },
+  {
+    id: 'cam-05',
+    code: 'CAM-05',
+    name: 'Câmera 05 — Entrada de Arte e Memórias',
+    locationLabel: 'Acesso à Área de Arte e Memórias',
+    sectorId: 'sec-auditorio-artes',
+    x: 1785,
+    y: 1125,
+    height: 5.5,
+    yaw: 278,
+    pitch: -24,
+    fov: 58,
+    range: 320,
+    color: '#ec4899',
+    physicalCamId: '',
+  },
+  {
+    id: 'cam-06',
+    code: 'CAM-06',
+    name: 'Câmera 06 — Auditório UESB',
+    locationLabel: 'Entrada e Movimentação Próxima ao Auditório UESB',
+    sectorId: 'sec-auditorio-artes',
+    x: 2045,
+    y: 1095,
+    height: 6.5,
+    yaw: 305,
+    pitch: -22,
+    fov: 64,
+    range: 360,
+    color: '#06b6d4',
+    physicalCamId: '',
+  },
+];
+
+// Setores oficiais do evento FENTEC 2026 para navegação rápida 3D
+const EVENT_SECTORS: SectorDefinition[] = [
+  {
+    id: 'sec-geral',
+    code: 'VISÃO GERAL 3D',
+    name: 'Campus Completo FENTEC 2026',
+    subtitle: 'Visualização panorâmica tridimensional de todo o espaço do evento',
+    color: '#38bdf8',
+    centerX: 1485,
+    centerY: 1145,
+    zoomDistance: 1120,
+    azimuthDeg: 0,
+    polarDeg: 42,
+    highlights: [
+      'Pavilhão Salas 5/6 & Auditório UESB em 3D',
+      '25 Expositores 3×3 + 2× Pavilhões 8×8',
+      'Praça de Alimentação & Palco 9×9',
+      '6 Câmeras de Monitoramento Posicionadas',
     ],
   },
   {
-    id: 'stands',
-    code: 'SETOR B1',
-    name: 'Pavilhão de Estandes & Mostra Tech',
-    subtitle: 'Feira Acadêmica, Robótica, IA & Startups',
-    capacity: 180,
-    camId: 'cam-porta-2',
-    camLabel: 'CAM-02',
-    baseWeight: 0.45,
-    color: '#34d399',
-    accentBg: 'rgba(52, 211, 153, 0.12)',
-    areaSqm: 580,
-    anchorPoints: [
-      [435, 198],
-      [535, 198],
-      [635, 198],
-      [485, 215],
-      [585, 215],
-      [435, 292],
-      [535, 292],
-      [635, 292],
-      [495, 345],
-      [590, 345],
+    id: 'sec-portal-oeste',
+    code: 'PORTÃO 2 · ESQUERDA',
+    name: 'Portão 2 (Esquerda), Ambulância & Exposição 8×8',
+    subtitle: 'Entrada esquerda monitorada pela Câmera 01, base de Ambulância e Exposição 8×8 Oeste',
+    color: '#3b82f6',
+    centerX: 420,
+    centerY: 1150,
+    zoomDistance: 720,
+    azimuthDeg: -18,
+    polarDeg: 42,
+    highlights: [
+      'Câmera 01 instalada no Portão 2 (Esquerda)',
+      'Ambulância 3D na via oeste',
+      'Pórtico Portal 02 & Tenda Exposição 8×8',
+      'Estande Especial 4×4',
     ],
   },
   {
-    id: 'auditorium',
-    code: 'SETOR C1',
-    name: 'Auditório Principal & Keynotes',
-    subtitle: 'Palco Central, Palestras & Painéis UESB',
-    capacity: 140,
-    camId: 'cam-porta-3',
-    camLabel: 'CAM-03',
-    baseWeight: 0.25,
-    color: '#a78bfa',
-    accentBg: 'rgba(167, 139, 250, 0.12)',
-    areaSqm: 340,
-    anchorPoints: [
-      [838, 198],
-      [882, 198],
-      [926, 198],
-      [860, 228],
-      [904, 228],
-      [838, 258],
-      [882, 258],
-      [926, 258],
-      [860, 288],
-      [904, 288],
+    id: 'sec-expositores',
+    code: 'ALAMEDA 25× 3×3',
+    name: 'Alameda Central · 25 Expositores 3×3',
+    subtitle: 'Corredor central elevado com fileira dupla de barracas piramidais 3×3 e árvores',
+    color: '#8b5cf6',
+    centerX: 1215,
+    centerY: 1275,
+    zoomDistance: 780,
+    azimuthDeg: 8,
+    polarDeg: 40,
+    highlights: [
+      '25 Estandes 3×3 volumétricos em corredor duplo',
+      'Calçada intertravada com desnível e meio-fio',
+      'Cobertura cruzada entre Portão Esquerdo e Direito',
     ],
   },
   {
-    id: 'lounge',
-    code: 'SETOR D1',
-    name: 'Praça de Convivência & Networking',
-    subtitle: 'Cafeteria, Mesas de Reunião & Descanso',
-    capacity: 70,
-    baseWeight: 0.10,
-    color: '#fb923c',
-    accentBg: 'rgba(251, 146, 60, 0.12)',
-    areaSqm: 214,
-    anchorPoints: [
-      [640, 495],
-      [715, 505],
-      [790, 495],
-      [865, 505],
-      [565, 515],
-      [680, 535],
+    id: 'sec-games-agro',
+    code: 'SALA 5 / GAMES & AGRO',
+    name: 'Região da Sala 5, Games Final & Feira Agrícola',
+    subtitle: 'Pavilhão de Salas 5 e 6, Arena de Games e 4 tendas da Feira Agrícola (Câmera 04)',
+    color: '#10b981',
+    centerX: 1020,
+    centerY: 660,
+    zoomDistance: 720,
+    azimuthDeg: 14,
+    polarDeg: 40,
+    highlights: [
+      'Câmera 04 direcionada para a área de Games',
+      'Edificação 3D das Salas 5 e 6',
+      '4 Tendas 3×3 da Feira Agrícola',
+    ],
+  },
+  {
+    id: 'sec-auditorio-artes',
+    code: 'ARTES & AUDITÓRIO',
+    name: 'Artes e Memórias & Auditório UESB',
+    subtitle: 'Acesso cultural e entrada do Auditório em Leque monitorados pelas Câmeras 05 e 06',
+    color: '#ec4899',
+    centerX: 1960,
+    centerY: 960,
+    zoomDistance: 760,
+    azimuthDeg: -22,
+    polarDeg: 42,
+    highlights: [
+      'Câmera 05 na entrada de Arte e Memórias',
+      'Câmera 06 na entrada do Auditório UESB',
+      'Auditório 3D com arquibancada escalonada em leque',
+    ],
+  },
+  {
+    id: 'sec-exposicao-leste',
+    code: 'PORTÃO DA DIREITA',
+    name: 'Portão da Direita & Exposição 8×8 Leste',
+    subtitle: 'Região do Portão da Direita com Câmera 02 (olhando p/ direita) e Câmera 03 (olhando p/ esquerda)',
+    color: '#f59e0b',
+    centerX: 2280,
+    centerY: 1450,
+    zoomDistance: 720,
+    azimuthDeg: 12,
+    polarDeg: 42,
+    highlights: [
+      'Câmera 02 direcionada para o lado direito',
+      'Câmera 03 direcionada para o lado esquerdo',
+      'Pavilhão Exposição 8×8 Leste & Estandes 3×3',
+    ],
+  },
+  {
+    id: 'sec-alimentacao-palco',
+    code: 'ALIMENTAÇÃO & PALCO 9×9',
+    name: 'Praça de Alimentação, Público & Palco 9×9',
+    subtitle: '5 barracas gastronômicas 3D, cadeiras em arco e Palco Principal 9×9',
+    color: '#ef4444',
+    centerX: 2220,
+    centerY: 1765,
+    zoomDistance: 720,
+    azimuthDeg: -10,
+    polarDeg: 40,
+    highlights: [
+      'Crepe, Doces, Tapioca, Pastel e Cachorro Quente',
+      'Setor Público com fileiras curvas em 3D',
+      'Palco 9×9 elevado (Músicas, Danças, Academia, Teatro)',
     ],
   },
 ];
 
-const BOOTHS = [
-  { id: 'b1', title: 'Robótica & Automação', code: 'E-01', x: 385, y: 125, w: 92, h: 58 },
-  { id: 'b2', title: 'IA & Ciência de Dados', code: 'E-02', x: 492, y: 125, w: 92, h: 58 },
-  { id: 'b3', title: 'Startups & Inovação', code: 'E-03', x: 599, y: 125, w: 92, h: 58 },
-  { id: 'b4', title: 'Engenharia & IoT', code: 'E-04', x: 385, y: 222, w: 92, h: 58 },
-  { id: 'b5', title: 'Saúde Tech & Bio', code: 'E-05', x: 492, y: 222, w: 92, h: 58 },
-  { id: 'b6', title: 'Agritech & Precisão', code: 'E-06', x: 599, y: 222, w: 92, h: 58 },
-];
-
-export function LiveEventMap({ cameras, stats, globalTracking, portalLive }: LiveEventMapProps) {
-  const [mapMode, setMapMode] = useState<MapMode>('blueprint');
-  const [is3DView, setIs3DView] = useState(false);
-  const [showCameraDock, setShowCameraDock] = useState(true);
+export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalLive }: LiveEventMapProps) {
+  const [mapMode, setMapMode] = useState<MapMode>('fentec-dark');
+  const [activeSectorId, setActiveSectorId] = useState<string>('sec-geral');
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [selectedSector, setSelectedSector] = useState<string | null>(null);
   const [pipCamera, setPipCamera] = useState<string | null>(null);
+  const [startingCam, setStartingCam] = useState<string | null>(null);
   const [camMetrics, setCamMetrics] = useState<Record<string, CameraDetailMetrics>>({});
-  const [localTracking, setLocalTracking] = useState<LiveEventMapProps['globalTracking']>(globalTracking);
-  const [startingCams, setStartingCams] = useState<Record<string, boolean>>({});
-  const [streamNonce, setStreamNonce] = useState<Record<string, number>>({});
-  const [streamFailed, setStreamFailed] = useState<Record<string, boolean>>({});
 
-  const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
+  // Controles de visualização e edição 3D
+  const [interactionMode, setInteractionMode] = useState<'navigate' | 'edit-camera'>('navigate');
+  const [showCoverageCones, setShowCoverageCones] = useState<boolean>(true);
+  const [showCoverageOverlap, setShowCoverageOverlap] = useState<boolean>(false);
+  const [showArchLabels, setShowArchLabels] = useState<boolean>(false);
+  const [isCamPanelOpen, setIsCamPanelOpen] = useState<boolean>(true);
+  const [saveToast, setSaveToast] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (globalTracking) {
-      setLocalTracking(globalTracking);
-    }
-  }, [globalTracking]);
-
-  // Escuta tecla ESC para sair da tela cheia ou fechar PiP
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (pipCamera) setPipCamera(null);
-        else if (isFullscreen) setIsFullscreen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFullscreen, pipCamera]);
-
-  const fetchLiveCameras = useCallback(async () => {
+  // Estado persistido das 6 Câmeras de Monitoramento
+  const [monitoringCameras, setMonitoringCameras] = useState<MonitoringCameraConfig[]>(() => {
     try {
-      const [camsRes, trackRes] = await Promise.allSettled([
-        fetch(`${AI_URL}/cameras`, { signal: AbortSignal.timeout(3500) }),
-        fetch(`${AI_URL}/tracking`, { signal: AbortSignal.timeout(3500) }),
-      ]);
-      if (camsRes.status === 'fulfilled' && camsRes.value.ok) {
-        const list: CameraDetailMetrics[] = await camsRes.value.json();
-        const next: Record<string, CameraDetailMetrics> = {};
-        for (const item of list) {
-          next[item.camera_id] = item;
+      const saved = localStorage.getItem(STORAGE_KEY_CAMERAS);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length === 6) {
+          return parsed;
         }
-        setCamMetrics(next);
-        setStreamFailed((prev) => {
-          const copy = { ...prev };
-          for (const item of list) {
-            if (item.running && item.status === 'processing') {
-              delete copy[item.camera_id];
-            }
-          }
-          return copy;
-        });
-      }
-      if (trackRes.status === 'fulfilled' && trackRes.value.ok) {
-        setLocalTracking(await trackRes.value.json());
       }
     } catch {
-      // Silencioso em caso de oscilação momentânea
+      // ignore
     }
+    return INITIAL_6_CAMERAS;
+  });
+
+  const [selectedCameraId, setSelectedCameraId] = useState<string>('cam-01');
+  const [viewTargetRequest, setViewTargetRequest] = useState<CameraViewTarget | null>(null);
+  const [resetSignal, setResetSignal] = useState<number>(0);
+
+  // Persistir automaticamente no localStorage sempre que as câmeras forem alteradas
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_CAMERAS, JSON.stringify(monitoringCameras));
+    } catch {
+      // ignore
+    }
+  }, [monitoringCameras]);
+
+  const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8001`;
+
+  // Buscar telemetria real dos workers de câmera IA ativos
+  const fetchCameraStatuses = useCallback(async () => {
+    const physicalIds = Object.keys(DEFAULT_PHYSICAL_SOURCES);
+    const results: Record<string, CameraDetailMetrics> = {};
+    await Promise.allSettled(
+      physicalIds.map(async (physId) => {
+        try {
+          const res = await fetch(`${AI_URL}/portal/${physId}/status`);
+          if (res.ok) {
+            const data = await res.json();
+            results[physId] = data;
+          }
+        } catch {
+          // silencioso
+        }
+      })
+    );
+    setCamMetrics((prev) => ({ ...prev, ...results }));
   }, [AI_URL]);
 
-  const startCameraWorker = useCallback(
-    async (camId: string) => {
-      setStartingCams((prev) => ({ ...prev, [camId]: true }));
-      try {
-        await fetch(`${AI_URL}/portal/start`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ camera_id: camId }),
-        });
-        setStreamFailed((prev) => ({ ...prev, [camId]: false }));
-        setStreamNonce((prev) => ({ ...prev, [camId]: (prev[camId] || 0) + 1 }));
-        await fetchLiveCameras();
-      } catch {
-        // Ignora erro se servidor indisponível
-      } finally {
-        setStartingCams((prev) => ({ ...prev, [camId]: false }));
-      }
-    },
-    [AI_URL, fetchLiveCameras]
-  );
-
-  const startAllCameras = useCallback(async () => {
-    const camIds = ['cam-porta-1', 'cam-porta-2', 'cam-porta-3'];
-    await Promise.allSettled(camIds.map((id) => startCameraWorker(id)));
-  }, [startCameraWorker]);
-
-  // Poll contínuo das câmeras e auto-start se alguma estiver parada na inicialização
   useEffect(() => {
-    let mounted = true;
-    const init = async () => {
-      await fetchLiveCameras();
-      try {
-        const res = await fetch(`${AI_URL}/cameras`);
-        if (!mounted || !res.ok) return;
-        const current: CameraDetailMetrics[] = await res.json();
-        const runningIds = new Set(current.filter((c) => c.running).map((c) => c.camera_id));
-        for (const id of ['cam-porta-1', 'cam-porta-2', 'cam-porta-3']) {
-          if (!runningIds.has(id)) {
-            void startCameraWorker(id);
-          }
-        }
-      } catch {
-        // Silencioso
-      }
-    };
-    void init();
-    const timer = window.setInterval(() => {
-      void fetchLiveCameras();
-    }, 2500);
-    return () => {
-      mounted = false;
-      window.clearInterval(timer);
-    };
-  }, [AI_URL, fetchLiveCameras, startCameraWorker]);
+    fetchCameraStatuses();
+    const timer = setInterval(fetchCameraStatuses, 2200);
+    return () => clearInterval(timer);
+  }, [fetchCameraStatuses]);
 
-  // Estado consolidado de cada câmera (combinando camMetrics diretos + portalLive do App)
-  const getCameraState = useCallback(
-    (camId: string) => {
-      const detail = camMetrics[camId];
-      const fallback = portalLive[camId];
-      const running = Boolean(detail ? detail.running && detail.status === 'processing' : fallback?.running);
-      const connecting = Boolean(detail && detail.running && detail.status !== 'processing');
-      const people = detail ? Number(detail.people_visible ?? 0) : Number(fallback?.people ?? 0);
-      const fps = detail?.fps ?? 0;
-      const entries = detail?.entries ?? 0;
-      const exits = detail?.exits ?? 0;
-      const passages = detail?.passages ?? entries + exits;
-      return { running, connecting, people, fps, entries, exits, passages, status: detail?.status ?? 'offline' };
-    },
-    [camMetrics, portalLive]
-  );
-
-  const activeTracking = localTracking ?? globalTracking;
-
-  const totalVisible = useMemo(() => {
-    return ['cam-porta-1', 'cam-porta-2', 'cam-porta-3'].reduce((acc, id) => {
-      const st = getCameraState(id);
-      return acc + (st.running ? st.people : 0);
-    }, 0);
-  }, [getCameraState]);
-
-  const onlineCamerasCount = useMemo(() => {
-    return ['cam-porta-1', 'cam-porta-2', 'cam-porta-3'].filter((id) => getCameraState(id).running).length;
-  }, [getCameraState]);
-
-  const totalEntriesCount = useMemo(() => {
-    const camSum = ['cam-porta-1', 'cam-porta-2', 'cam-porta-3'].reduce(
-      (acc, id) => acc + getCameraState(id).entries,
-      0
-    );
-    return Math.max(stats.totalEntries, camSum);
-  }, [stats.totalEntries, getCameraState]);
-
-  const totalExitsCount = useMemo(() => {
-    const camSum = ['cam-porta-1', 'cam-porta-2', 'cam-porta-3'].reduce(
-      (acc, id) => acc + getCameraState(id).exits,
-      0
-    );
-    return Math.max(stats.totalExits, camSum);
-  }, [stats.totalExits, getCameraState]);
-
-  // Ocupação real sem forçar número falso quando 0
-  const currentOccupancy = useMemo(() => {
-    return Math.max(
-      totalVisible,
-      stats.estimatedOccupancy,
-      activeTracking?.estimated_occupancy ?? 0
-    );
-  }, [totalVisible, stats.estimatedOccupancy, activeTracking]);
-
-  // Distribuição de pessoas por setor baseado nas câmeras reais + ocupação medida
-  const sectorOccupancies = useMemo(() => {
-    const result: Record<
-      string,
-      {
-        count: number;
-        directVisible: number;
-        percentage: number;
-        status: 'low' | 'moderate' | 'high' | 'critical';
-        trackedIds: string[];
-      }
-    > = {};
-
-    let unassigned = currentOccupancy;
-    const directCounts: Record<string, number> = {};
-
-    SECTORS.forEach((sec) => {
-      if (sec.camId) {
-        const st = getCameraState(sec.camId);
-        if (st.running) {
-          directCounts[sec.id] = st.people;
-          unassigned -= st.people;
-        }
-      }
-    });
-
-    unassigned = Math.max(0, unassigned);
-
-    const trackedPeople = activeTracking?.people ?? [];
-
-    SECTORS.forEach((sec) => {
-      const direct = directCounts[sec.id] || 0;
-      const estimatedExtra = unassigned > 0 ? Math.round(unassigned * sec.baseWeight) : 0;
-      const count = direct + estimatedExtra;
-      const percentage = Math.min(100, Math.round((count / sec.capacity) * 100));
-      let status: 'low' | 'moderate' | 'high' | 'critical' = 'low';
-      if (percentage >= 85) status = 'critical';
-      else if (percentage >= 65) status = 'high';
-      else if (percentage >= 35) status = 'moderate';
-
-      const trackedIds = trackedPeople
-        .filter((p) => sec.camId && p.last_camera === sec.camId)
-        .slice(0, 6)
-        .map((p) => p.id);
-
-      result[sec.id] = { count, directVisible: direct, percentage, status, trackedIds };
-    });
-
-    return result;
-  }, [currentOccupancy, getCameraState, activeTracking]);
-
-  const handleOpenCamera = (camId: string) => {
-    setPipCamera(camId);
-    const st = getCameraState(camId);
-    if (!st.running && !st.connecting) {
-      void startCameraWorker(camId);
+  const startPhysicalCameraWorker = async (physicalCamId: string) => {
+    if (!physicalCamId) return;
+    setStartingCam(physicalCamId);
+    try {
+      const sourceInfo = DEFAULT_PHYSICAL_SOURCES[physicalCamId];
+      await fetch(`${AI_URL}/portal/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          camera_id: physicalCamId,
+          source: sourceInfo?.sourceUrl || 'https://www.youtube.com/watch?v=hMWSUCXkj6w',
+          model_name: 'yolo11n-seg.pt',
+          confidence: 0.2,
+        }),
+      });
+      await fetchCameraStatuses();
+    } catch {
+      // silencioso
+    } finally {
+      setStartingCam(null);
     }
   };
 
-  const recentTransitions = useMemo(() => {
-    return (activeTracking?.events ?? [])
-      .filter((ev) => ['associated', 'first_detection', 'entry', 'exit'].includes(ev.type))
-      .slice(0, 5);
-  }, [activeTracking]);
+  // Mapa de telemetria real por ID de câmera física
+  const cameraTelemetryMap = useMemo<Record<string, CameraLiveTelemetry>>(() => {
+    const map: Record<string, CameraLiveTelemetry> = {};
+    Object.keys(DEFAULT_PHYSICAL_SOURCES).forEach((physId) => {
+      const detailed = camMetrics[physId];
+      const live = portalLive[physId];
+      map[physId] = {
+        running: detailed?.running ?? live?.running ?? false,
+        people: detailed?.people_visible ?? live?.people ?? 0,
+        entries: detailed?.entries ?? 0,
+        exits: detailed?.exits ?? 0,
+        fps: detailed?.fps ?? 0,
+      };
+    });
+    return map;
+  }, [camMetrics, portalLive]);
+
+  const selectedCamera = useMemo(
+    () => monitoringCameras.find((c) => c.id === selectedCameraId) || monitoringCameras[0],
+    [monitoringCameras, selectedCameraId]
+  );
+
+  // Atualizar qualquer propriedade da câmera selecionada
+  const updateCameraConfig = useCallback(
+    (camId: string, patch: Partial<MonitoringCameraConfig>) => {
+      setMonitoringCameras((prev) =>
+        prev.map((cam) => (cam.id === camId ? { ...cam, ...patch } : cam))
+      );
+    },
+    []
+  );
+
+  // Atualizar posição X, Y durante o arraste manual no cenário 3D
+  const handleUpdateCameraPosition = useCallback((camId: string, x: number, y: number) => {
+    setMonitoringCameras((prev) =>
+      prev.map((cam) => (cam.id === camId ? { ...cam, x, y } : cam))
+    );
+  }, []);
+
+  // Selecionar uma câmera e centralizar suavemente a visualização 3D nela
+  const handleSelectAndFocusCamera = useCallback(
+    (camId: string, centerMap = true) => {
+      setSelectedCameraId(camId);
+      const cam = monitoringCameras.find((c) => c.id === camId);
+      if (cam && centerMap) {
+        setViewTargetRequest({
+          x: cam.x,
+          y: cam.y,
+          zoomDistance: 680,
+          timestamp: Date.now(),
+        });
+      }
+    },
+    [monitoringCameras]
+  );
+
+  // Focar em um setor do evento
+  const focusOnSector = useCallback((sectorId: string) => {
+    setActiveSectorId(sectorId);
+    const sec = EVENT_SECTORS.find((s) => s.id === sectorId);
+    if (!sec) return;
+    setViewTargetRequest({
+      x: sec.centerX,
+      y: sec.centerY,
+      zoomDistance: sec.zoomDistance,
+      azimuthDeg: sec.azimuthDeg,
+      polarDeg: sec.polarDeg,
+      timestamp: Date.now(),
+    });
+  }, []);
+
+  // Salvar explicitamente e mostrar confirmação visual
+  const handleSaveCameras = () => {
+    try {
+      localStorage.setItem(STORAGE_KEY_CAMERAS, JSON.stringify(monitoringCameras));
+      setSaveToast('Posicionamento das 6 câmeras salvo com sucesso!');
+      setTimeout(() => setSaveToast(null), 3200);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Redefinir apenas a câmera selecionada para a posição inicial recomendada
+  const handleResetSelectedCamera = () => {
+    const initial = INITIAL_6_CAMERAS.find((c) => c.id === selectedCamera.id);
+    if (!initial) return;
+    updateCameraConfig(selectedCamera.id, { ...initial });
+    setViewTargetRequest({
+      x: initial.x,
+      y: initial.y,
+      zoomDistance: 680,
+      timestamp: Date.now(),
+    });
+    setSaveToast(`${initial.code} restaurada para a posição padrão.`);
+    setTimeout(() => setSaveToast(null), 2800);
+  };
+
+  // Redefinir todas as 6 câmeras para a configuração padrão
+  const handleResetAllCameras = () => {
+    setMonitoringCameras(INITIAL_6_CAMERAS);
+    localStorage.setItem(STORAGE_KEY_CAMERAS, JSON.stringify(INITIAL_6_CAMERAS));
+    setSaveToast('Todas as 6 câmeras foram redefinidas para as posições padrão.');
+    setTimeout(() => setSaveToast(null), 3000);
+  };
+
+  // Indicadores Reais de Contagem (Sem simular números falsos)
+  const totalRealOccupancy = useMemo(() => {
+    const gtOcc = globalTracking?.estimated_occupancy ?? 0;
+    const stOcc = stats.estimatedOccupancy ?? 0;
+    const visibleSum = Object.values(cameraTelemetryMap).reduce((acc, c) => acc + (c.people || 0), 0);
+    return Math.max(gtOcc, stOcc, visibleSum);
+  }, [globalTracking, stats, cameraTelemetryMap]);
+
+  const uniqueRealPeople = useMemo(() => {
+    return Math.max(globalTracking?.unique_people ?? 0, stats.totalEntries ?? 0, totalRealOccupancy);
+  }, [globalTracking, stats, totalRealOccupancy]);
+
+  const activeStreamsCount = useMemo(
+    () =>
+      monitoringCameras.filter(
+        (c) => c.physicalCamId && cameraTelemetryMap[c.physicalCamId]?.running
+      ).length,
+    [monitoringCameras, cameraTelemetryMap]
+  );
+
+  // Posicionar avatares 3D das pessoas reais rastreadas na região da câmera que as detectou
+  const trackedPeople3D = useMemo(() => {
+    const list = globalTracking?.people?.slice(0, 20) || [];
+    return list.map((p, idx) => {
+      const matchedCam = monitoringCameras.find((c) => c.physicalCamId === p.last_camera);
+      let baseX = 1230;
+      let baseY = 1285;
+      if (matchedCam) {
+        const yawRad = (matchedCam.yaw * Math.PI) / 180;
+        const dist = 90 + ((idx * 45) % Math.max(120, matchedCam.range * 0.65));
+        const spread = (((idx % 5) - 2) * (matchedCam.fov * 0.12) * Math.PI) / 180;
+        baseX = matchedCam.x + Math.cos(yawRad + spread) * dist;
+        baseY = matchedCam.y + Math.sin(yawRad + spread) * dist;
+      }
+      return {
+        id: p.id,
+        shortId: p.id.replace(/^P-[A-F0-9]+-/, '#'),
+        x: Math.max(80, Math.min(3080, baseX)),
+        y: Math.max(320, Math.min(1920, baseY)),
+        camera: p.last_camera,
+      };
+    });
+  }, [globalTracking, monitoringCameras]);
+
+  // Métricas reais por setor baseadas nas câmeras associadas a cada setor
+  const sectorRealSummary = useMemo(() => {
+    return EVENT_SECTORS.filter((s) => s.id !== 'sec-geral').map((sec) => {
+      const sectorCams = monitoringCameras.filter((c) => c.sectorId === sec.id);
+      let realVisible = 0;
+      let realEntries = 0;
+      let realExits = 0;
+      let hasActiveStream = false;
+
+      sectorCams.forEach((c) => {
+        if (c.physicalCamId && cameraTelemetryMap[c.physicalCamId]?.running) {
+          hasActiveStream = true;
+          realVisible += cameraTelemetryMap[c.physicalCamId].people;
+          realEntries += cameraTelemetryMap[c.physicalCamId].entries;
+          realExits += cameraTelemetryMap[c.physicalCamId].exits;
+        }
+      });
+
+      return {
+        ...sec,
+        camerasCount: sectorCams.length,
+        hasActiveStream,
+        realVisible,
+        realEntries,
+        realExits,
+      };
+    });
+  }, [monitoringCameras, cameraTelemetryMap]);
+
+  const selectedCamTelemetry = selectedCamera.physicalCamId
+    ? cameraTelemetryMap[selectedCamera.physicalCamId]
+    : undefined;
 
   return (
     <div className={`live-map-container ${isFullscreen ? 'fullscreen-mode' : ''}`}>
-      {/* TOPO EXECUTIVO DO CENTRO DE INTELIGÊNCIA */}
+      {/* HEADER EXECUTIVO */}
       <header className="live-map-header">
-        <div className="header-left">
+        <div>
           <div className="intelligence-kicker">
             <span className="live-dot-pulse" />
-            <span>GÊMEO DIGITAL ESPACIAL · VISÃO COMPUTACIONAL MULTICÂMERA UESB</span>
+            <span>UESB · CAMPUS DE JEQUIÉ · AMBIENTE 3D INTERATIVO FENTEC 2026</span>
             <span className="kicker-cam-pill">
-              <Wifi size={11} />
-              {onlineCamerasCount}/3 CÂMERAS EM PROCESSAMENTO
+              <Camera size={11} /> 6 CÂMERAS NO MAPA ({activeStreamsCount} COM STREAM ATIVO)
             </span>
           </div>
-          <h1 className="live-map-title">Mapa Vivo do Evento</h1>
-          <p className="live-map-sub">
-            Planta arquitetônica interativa sincronizada em tempo real com os sensores ópticos YOLO11-seg e rastreamento ReID.
-          </p>
+          <h1 className="live-map-title">Mapa 3D Interativo & Posicionamento de Câmeras — FENTEC 2026</h1>
         </div>
 
-        <div className="header-controls">
-          {/* Alternador de Modo de Visualização */}
-          <div className="map-mode-pill" role="tablist" aria-label="Modos do mapa">
+        <div className="map-header-controls">
+          <div className="map-mode-pills" role="tablist" aria-label="Modos de visualização do cenário 3D">
             <button
-              className={`mode-btn ${mapMode === 'blueprint' ? 'active' : ''}`}
-              onClick={() => setMapMode('blueprint')}
-              title="Planta arquitetônica CAD com setores, câmeras e ocupação"
+              type="button"
+              className={`mode-pill ${mapMode === 'fentec-dark' ? 'active' : ''}`}
+              onClick={() => setMapMode('fentec-dark')}
             >
-              <Layers size={14} />
-              <span>Planta CAD</span>
+              <Moon size={14} />
+              <span>Cenário 3D Noturno</span>
             </button>
             <button
-              className={`mode-btn ${mapMode === 'heatmap' ? 'active' : ''}`}
+              type="button"
+              className={`mode-pill ${mapMode === 'fentec-light' ? 'active' : ''}`}
+              onClick={() => setMapMode('fentec-light')}
+            >
+              <Sun size={14} />
+              <span>Cenário 3D Claro</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-pill ${mapMode === 'render-3d' ? 'active' : ''}`}
+              onClick={() => setMapMode('render-3d')}
+            >
+              <Box size={14} />
+              <span>Textura Ilustrada</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-pill ${mapMode === 'heatmap' ? 'active' : ''}`}
               onClick={() => setMapMode('heatmap')}
-              title="Mapa de calor térmico de densidade de público"
             >
               <Flame size={14} />
-              <span>Densidade Térmica</span>
-            </button>
-            <button
-              className={`mode-btn ${mapMode === 'flow' ? 'active' : ''}`}
-              onClick={() => setMapMode('flow')}
-              title="Corredores de fluxo e transições ReID entre câmeras"
-            >
-              <Compass size={14} />
-              <span>Fluxo & Rotas IA</span>
+              <span>Calor Espacial</span>
             </button>
           </div>
 
           <button
-            className={`action-btn-secondary ${is3DView ? 'active-toggle' : ''}`}
-            onClick={() => setIs3DView((v) => !v)}
-            title="Alternar entre Vista Superior 2D e Perspectiva Isométrica 3D"
-          >
-            <Box size={15} />
-            <span>{is3DView ? 'Vista 2D' : 'Perspectiva 3D'}</span>
-          </button>
-
-          <button
-            className={`action-btn-secondary ${showCameraDock ? 'active-toggle' : ''}`}
-            onClick={() => setShowCameraDock((v) => !v)}
-            title="Mostrar/ocultar mosaico de câmeras ao vivo"
-          >
-            <Video size={15} />
-            <span>Câmeras ao Vivo</span>
-          </button>
-
-          <button
-            className="action-btn-secondary"
+            type="button"
+            className="fullscreen-toggle-btn"
             onClick={() => setIsFullscreen((f) => !f)}
-            title={isFullscreen ? 'Sair do Modo Telão' : 'Expandir para Modo Telão / TV'}
+            title={isFullscreen ? 'Sair da Tela Cheia' : 'Expandir para Modo Telão'}
           >
             {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-            <span>{isFullscreen ? 'Janela' : 'Modo Telão'}</span>
+            <span>{isFullscreen ? 'Reduzir' : 'Modo Telão'}</span>
           </button>
         </div>
       </header>
 
-      {/* BARRA DE INDICADORES EM TEMPO REAL */}
-      <div className="live-kpi-bar">
-        <div className="kpi-card">
-          <div className="kpi-top-line">
-            <span className="kpi-label">PESSOAS VISÍVEIS AGORA</span>
-            <span className="kpi-live-badge"><i /> TEMPO REAL</span>
-          </div>
-          <div className="kpi-value-row">
-            <span className="kpi-icon blue"><Eye size={18} /></span>
-            <strong className="kpi-value blue">{totalVisible}</strong>
-          </div>
-          <small className="kpi-sub">Detectadas simultaneamente nas {onlineCamerasCount} câmeras ativas</small>
+      {/* BARRA DE ATALHOS DE SETORES DO CAMPUS */}
+      <div className="focus-presets-bar" role="navigation" aria-label="Navegação rápida por setor">
+        <div className="focus-bar-label">
+          <Focus size={14} />
+          <span>IR PARA REGIÃO:</span>
         </div>
-
-        <div className="kpi-card active-pulse">
-          <div className="kpi-top-line">
-            <span className="kpi-label">OCUPAÇÃO NO EVENTO</span>
-            <span className="kpi-live-badge mint"><i /> CONSOLIDADO</span>
-          </div>
-          <div className="kpi-value-row">
-            <span className="kpi-icon mint"><Users size={18} /></span>
-            <strong className="kpi-value">{currentOccupancy}</strong>
-          </div>
-          <small className="kpi-sub">Pessoas presentes estimadas no pavilhão</small>
-        </div>
-
-        <div className="kpi-card">
-          <div className="kpi-top-line">
-            <span className="kpi-label">FLUXO ACUMULADO (E / S)</span>
-            <span className="kpi-tag-neutral">PORTAL IA</span>
-          </div>
-          <div className="kpi-value-row dual-metrics">
-            <div className="dual-item">
-              <ArrowDownLeft size={16} className="mint-text" />
-              <strong>{totalEntriesCount}</strong>
-              <small>entradas</small>
-            </div>
-            <span className="dual-sep">/</span>
-            <div className="dual-item">
-              <ArrowUpRight size={16} className="orange-text" />
-              <strong>{totalExitsCount}</strong>
-              <small>saídas</small>
-            </div>
-          </div>
-          <small className="kpi-sub">Cruzamentos validados nas linhas virtuais</small>
-        </div>
-
-        <div className="kpi-card">
-          <div className="kpi-top-line">
-            <span className="kpi-label">VISITANTES ÚNICOS (RE-ID)</span>
-            <span className="kpi-tag-purple">SEM DUPLICIDADE</span>
-          </div>
-          <div className="kpi-value-row">
-            <span className="kpi-icon purple"><Sparkles size={18} /></span>
-            <strong className="kpi-value">{activeTracking?.unique_people ?? currentOccupancy}</strong>
-          </div>
-          <small className="kpi-sub">
-            {activeTracking?.duplicates_avoided
-              ? `${activeTracking.duplicates_avoided} reentradas duplicadas filtradas`
-              : 'Associação multicâmera ResNet-18 + HSV'}
-          </small>
+        <div className="focus-presets-list">
+          {EVENT_SECTORS.map((sec) => {
+            const active = activeSectorId === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                className={`focus-preset-btn ${active ? 'active' : ''}`}
+                style={{ '--preset-color': sec.color } as React.CSSProperties}
+                onClick={() => focusOnSector(sec.id)}
+              >
+                <span className="preset-dot" style={{ background: sec.color }} />
+                <div className="preset-btn-copy">
+                  <strong>{sec.name}</strong>
+                  <small>{sec.code}</small>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* GRID PRINCIPAL: PLANTA ARQUITETÔNICA + PAINEL DE TELEMETRIA */}
-      <div className="live-map-grid">
-        <div className="map-main-column">
-          {/* CARD DA PLANTA ARQUITETÔNICA */}
-          <div className="map-canvas-card">
-            <div className="canvas-header-strip">
-              <div className="strip-title">
-                <Compass size={15} className="strip-compass-icon" />
-                <span>PLANTA ESPACIAL DO PAVILHÃO · ESCALA CAD 1:125 (48.0m × 28.0m)</span>
-              </div>
-              <div className="strip-badges">
-                <span className="badge-chip mode-indicator">
-                  {mapMode === 'blueprint' && 'PLANTA ARQUITETÔNICA CAD'}
-                  {mapMode === 'heatmap' && 'MAPA DE CALOR TÉRMICO'}
-                  {mapMode === 'flow' && 'VETORES DE FLUXO & RE-ID'}
-                </span>
-                {onlineCamerasCount < 3 && (
-                  <button className="badge-chip btn-start-all" onClick={() => void startAllCameras()}>
-                    <Play size={10} /> Reconectar Câmeras ({onlineCamerasCount}/3)
-                  </button>
-                )}
-                <span className={`badge-chip ai-status ${onlineCamerasCount > 0 ? 'online' : 'offline'}`}>
-                  <i /> {onlineCamerasCount > 0 ? `VARREDURA ÓPTICA ATIVA (${onlineCamerasCount}/3)` : 'AGUARDANDO CÂMERAS'}
-                </span>
-              </div>
+      {/* KPI STRIP (Apenas Dados Reais do Sistema) */}
+      <section className="map-kpi-strip">
+        <div className="map-kpi-card highlight">
+          <div className="kpi-icon-box blue">
+            <Users size={18} />
+          </div>
+          <div>
+            <span className="kpi-label">PÚBLICO DETECTADO (DADOS REAIS)</span>
+            <div className="kpi-val-row">
+              <strong>{totalRealOccupancy}</strong>
+              <small>pessoas visíveis / ocupação real</small>
             </div>
+          </div>
+        </div>
 
-            <div className={`svg-map-wrapper ${is3DView ? 'isometric-3d' : ''}`}>
-              <svg
-                className={`event-blueprint-svg mode-${mapMode}`}
-                viewBox="0 0 1080 620"
-                preserveAspectRatio="xMidYMid meet"
+        <div className="map-kpi-card">
+          <div className="kpi-icon-box emerald">
+            <ShieldCheck size={18} />
+          </div>
+          <div>
+            <span className="kpi-label">VISITANTES ÚNICOS (RE-ID)</span>
+            <div className="kpi-val-row">
+              <strong>{uniqueRealPeople}</strong>
+              <small>identificados sem duplicidade</small>
+            </div>
+          </div>
+        </div>
+
+        <div className="map-kpi-card">
+          <div className="kpi-icon-box purple">
+            <Camera size={18} />
+          </div>
+          <div>
+            <span className="kpi-label">CÂMERAS NO CENÁRIO 3D</span>
+            <div className="kpi-val-row">
+              <strong>6 Câmeras</strong>
+              <small>{activeStreamsCount} transmitindo vídeo IA</small>
+            </div>
+          </div>
+        </div>
+
+        <div className="map-kpi-card">
+          <div className="kpi-icon-box amber">
+            <Sliders size={18} />
+          </div>
+          <div>
+            <span className="kpi-label">CÂMERA SELECIONADA NO EDITOR</span>
+            <div className="kpi-val-row">
+              <strong style={{ color: selectedCamera.color, fontSize: '14.5px' }}>
+                {selectedCamera.code} · {Math.round(selectedCamera.yaw)}°
+              </strong>
+              <small>Alt {selectedCamera.height.toFixed(1)}m · FOV {selectedCamera.fov}°</small>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* WORKSPACE PRINCIPAL: CENÁRIO 3D INTERATIVO + PAINEL LATERAL DISCRETO DE CÂMERAS */}
+      <div className={`map-3d-workspace ${isCamPanelOpen ? 'with-cam-panel' : 'full-canvas'}`}>
+        {/* PALCO 3D PRINCIPAL */}
+        <div className="blueprint-canvas-card full-width-stage">
+          {/* Barra Superior de Operação: Diferenciação explícita entre Navegar no Mapa e Editar Câmeras */}
+          <div className="canvas-topbar">
+            <div className="interaction-mode-switcher" role="group" aria-label="Modo de interação do mouse">
+              <button
+                type="button"
+                className={`interaction-mode-btn ${interactionMode === 'navigate' ? 'active' : ''}`}
+                onClick={() => setInteractionMode('navigate')}
+                title="Botão esquerdo gira o cenário 3D, botão direito desloca (Pan), Scroll dá Zoom"
               >
-                <defs>
-                  {/* Fundo Arquitetônico Profundo */}
-                  <linearGradient id="blueprintBg" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stopColor="#07101c" />
-                    <stop offset="50%" stopColor="#091524" />
-                    <stop offset="100%" stopColor="#050b14" />
-                  </linearGradient>
-
-                  {/* Grade Técnica Milimetrada CAD */}
-                  <pattern id="cadMinorGrid" width="20" height="20" patternUnits="userSpaceOnUse">
-                    <path d="M 20 0 L 0 0 0 20" fill="none" stroke="rgba(56, 189, 248, 0.045)" strokeWidth="0.6" />
-                  </pattern>
-                  <pattern id="cadMajorGrid" width="100" height="100" patternUnits="userSpaceOnUse">
-                    <rect width="100" height="100" fill="url(#cadMinorGrid)" />
-                    <path d="M 100 0 L 0 0 0 100" fill="none" stroke="rgba(56, 189, 248, 0.11)" strokeWidth="0.9" />
-                  </pattern>
-
-                  {/* Filtro de Desfoque para Mapa de Calor */}
-                  <filter id="thermalBlur" x="-40%" y="-40%" width="180%" height="180%">
-                    <feGaussianBlur stdDeviation="36" result="blur" />
-                  </filter>
-
-                  {/* Brilho Neon Suave */}
-                  <filter id="neonGlow" x="-25%" y="-25%" width="150%" height="150%">
-                    <feGaussianBlur stdDeviation="3.5" result="coloredBlur" />
-                    <feMerge>
-                      <feMergeNode in="coloredBlur" />
-                      <feMergeNode in="SourceGraphic" />
-                    </feMerge>
-                  </filter>
-
-                  {/* Gradientes dos Cones de Visão das 3 Câmeras (ancorados em 0,0) */}
-                  <radialGradient id="coneGradBlue" cx="0" cy="0" r="175" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="rgba(56, 189, 248, 0.55)" />
-                    <stop offset="55%" stopColor="rgba(56, 189, 248, 0.18)" />
-                    <stop offset="100%" stopColor="rgba(56, 189, 248, 0)" />
-                  </radialGradient>
-
-                  <radialGradient id="coneGradMint" cx="0" cy="0" r="195" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="rgba(52, 211, 153, 0.52)" />
-                    <stop offset="55%" stopColor="rgba(52, 211, 153, 0.16)" />
-                    <stop offset="100%" stopColor="rgba(52, 211, 153, 0)" />
-                  </radialGradient>
-
-                  <radialGradient id="coneGradPurple" cx="0" cy="0" r="175" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="rgba(167, 139, 250, 0.52)" />
-                    <stop offset="55%" stopColor="rgba(167, 139, 250, 0.16)" />
-                    <stop offset="100%" stopColor="rgba(167, 139, 250, 0)" />
-                  </radialGradient>
-                </defs>
-
-                {/* 1. FUNDO E GRADE TÉCNICA CAD */}
-                <rect x="0" y="0" width="1080" height="620" fill="url(#blueprintBg)" rx="12" />
-                <rect x="0" y="0" width="1080" height="620" fill="url(#cadMajorGrid)" rx="12" />
-
-                {/* Coordenadas de Referência Arquitetônica (Topo e Esquerda) */}
-                {['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'].map((col, idx) => (
-                  <g key={col} transform={`translate(${110 + idx * 110}, 18)`}>
-                    <text x="0" y="0" fill="#47627d" fontSize="9" fontWeight="700" textAnchor="middle">
-                      {col}
-                    </text>
-                    <line x1="0" y1="4" x2="0" y2="12" stroke="#23384f" strokeWidth="1" />
-                  </g>
-                ))}
-                {['01', '02', '03', '04', '05'].map((row, idx) => (
-                  <g key={row} transform={`translate(20, ${105 + idx * 110})`}>
-                    <text x="0" y="3" fill="#47627d" fontSize="9" fontWeight="700" textAnchor="middle">
-                      {row}
-                    </text>
-                  </g>
-                ))}
-
-                {/* 2. PERÍMETRO ESTRUTURAL DO PAVILHÃO (PAREDES DUPLAS E PILARES) */}
-                <rect
-                  x="42"
-                  y="32"
-                  width="996"
-                  height="556"
-                  fill="rgba(7, 16, 29, 0.65)"
-                  stroke="#243b55"
-                  strokeWidth="4"
-                  rx="10"
-                />
-                <rect
-                  x="48"
-                  y="38"
-                  width="984"
-                  height="544"
-                  fill="none"
-                  stroke="#16293d"
-                  strokeWidth="1.2"
-                  rx="7"
-                />
-
-                {/* Pilares Estruturais nos Cantos e Eixos */}
-                {[
-                  [42, 32], [355, 32], [755, 32], [1038, 32],
-                  [42, 588], [355, 588], [755, 588], [1038, 588],
-                ].map(([px, py], i) => (
-                  <rect
-                    key={i}
-                    x={px - 5}
-                    y={py - 5}
-                    width="10"
-                    height="10"
-                    fill="#1e354d"
-                    stroke="#38bdf8"
-                    strokeWidth="0.8"
-                  />
-                ))}
-
-                {/* Corredor Central de Circulação (Eixo Pedonal) */}
-                <path
-                  d="M 210 340 L 210 210 L 365 210 M 540 398 L 540 432 M 738 210 L 775 210"
-                  fill="none"
-                  stroke="rgba(148, 163, 184, 0.08)"
-                  strokeWidth="34"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <text x="200" y="195" fill="#496580" fontSize="8.5" fontWeight="700" letterSpacing="1.5">
-                  CORREDOR DE ACESSO OESTE
-                </text>
-
-                {/* Rosa dos Ventos & Cota Escalar no Canto Superior Esquerdo */}
-                <g transform="translate(80, 65)">
-                  <circle cx="0" cy="0" r="18" fill="rgba(12, 25, 42, 0.85)" stroke="#233b54" strokeWidth="1" />
-                  <polygon points="0,-13 4,3 0,-1 -4,3" fill="#38bdf8" />
-                  <polygon points="0,13 4,-3 0,1 -4,-3" fill="#334e68" />
-                  <text x="0" y="-21" fill="#627d98" fontSize="8" fontWeight="700" textAnchor="middle">N</text>
-                  <text x="28" y="-3" fill="#829ab1" fontSize="9" fontWeight="700">PAVILHÃO CENTRAL UESB</text>
-                  <text x="28" y="9" fill="#526d85" fontSize="8">Área Monitorada: 1.344 m² · 4 Zonas</text>
-                </g>
-
-                {/* Indicador de Saída de Emergência */}
-                <g transform="translate(42, 260)">
-                  <rect x="-4" y="0" width="8" height="44" fill="#10b981" rx="2" />
-                  <text x="12" y="20" fill="#34d399" fontSize="8" fontWeight="700" letterSpacing="0.8">
-                    SAÍDA DE EMERGÊNCIA
-                  </text>
-                  <text x="12" y="31" fill="#52718a" fontSize="7.5">Acesso Livre Externa</text>
-                </g>
-
-                {/* ========================================================
-                    SETOR 1: ENTRADA PRINCIPAL & RECEPÇÃO (CAM-01)
-                    ======================================================== */}
-                <g
-                  className={`sector-group ${selectedSector === 'entrance' ? 'selected' : ''}`}
-                  onClick={() => setSelectedSector(selectedSector === 'entrance' ? null : 'entrance')}
-                >
-                  <rect
-                    x="62"
-                    y="336"
-                    width="272"
-                    height="232"
-                    fill="rgba(12, 34, 58, 0.55)"
-                    stroke="#38bdf8"
-                    strokeWidth="1.8"
-                    rx="8"
-                  />
-                  {/* Cabeçalho Interno do Setor */}
-                  <rect x="62" y="336" width="272" height="48" fill="rgba(56, 189, 248, 0.08)" rx="8" />
-                  <text x="78" y="356" fill="#38bdf8" fontSize="9" fontWeight="800" letterSpacing="1.1">
-                    SETOR A1 · PORTARIA & ACESSO
-                  </text>
-                  <text x="78" y="373" fill="#f0f6fc" fontSize="13.5" fontWeight="800">
-                    Entrada Principal & Recepção
-                  </text>
-
-                  {/* Balcão de Credenciamento */}
-                  <rect x="78" y="396" width="86" height="32" fill="#0d233a" stroke="#1e4976" strokeWidth="1.2" rx="4" />
-                  <text x="121" y="411" fill="#7cc4fa" fontSize="8" fontWeight="700" textAnchor="middle">
-                    CREDENCIAMENTO
-                  </text>
-                  <text x="121" y="422" fill="#527699" fontSize="7" textAnchor="middle">
-                    Balcão Atendimento
-                  </text>
-
-                  {/* Catracas / Portais Físicos */}
-                  {[105, 165, 225].map((cx, idx) => (
-                    <g key={idx} transform={`translate(${cx}, 510)`}>
-                      <rect x="-16" y="-6" width="32" height="12" fill="#102a45" stroke="#2b6cb0" strokeWidth="1.2" rx="3" />
-                      <line x1="-8" y1="-6" x2="8" y2="-6" stroke="#38bdf8" strokeWidth="2" />
-                    </g>
-                  ))}
-                  <text x="165" y="500" fill="#6388ad" fontSize="7.5" fontWeight="700" textAnchor="middle" letterSpacing="1">
-                    PORTAIS DE ACESSO
-                  </text>
-
-                  {/* LINHA VIRTUAL DIRECIONAL IA (Entrada + Confirmação) */}
-                  <rect
-                    x="84"
-                    y="526"
-                    width="162"
-                    height="22"
-                    fill="rgba(52, 211, 153, 0.08)"
-                    stroke="none"
-                  />
-                  {/* Linha de Confirmação (Laranja) */}
-                  <line
-                    x1="84"
-                    y1="526"
-                    x2="246"
-                    y2="526"
-                    stroke="#fb923c"
-                    strokeWidth="2.2"
-                    strokeDasharray="6 3"
-                  />
-                  {/* Linha de Entrada (Verde/Azul Brilhante) */}
-                  <line
-                    x1="80"
-                    y1="548"
-                    x2="250"
-                    y2="548"
-                    stroke="#34d399"
-                    strokeWidth="3.2"
-                    strokeLinecap="round"
-                    filter="url(#neonGlow)"
-                  />
-                  <text x="165" y="562" fill="#34d399" fontSize="8.5" textAnchor="middle" fontWeight="800" letterSpacing="0.8">
-                    ▲ PORTAL DIRECIONAL IA (ENTRADA / SAÍDA) ▲
-                  </text>
-
-                  {/* Badge de Lotação do Setor A1 */}
-                  <g transform="translate(178, 396)">
-                    <rect x="0" y="0" width="140" height="32" fill="#081525" stroke="#2563eb" strokeWidth="1.2" rx="6" />
-                    <circle cx="14" cy="16" r="4" fill="#38bdf8" />
-                    <text x="25" y="15" fill="#e2e8f0" fontSize="11" fontWeight="800">
-                      {sectorOccupancies.entrance?.count ?? 0} pessoas
-                    </text>
-                    <text x="25" y="26" fill="#64748b" fontSize="8" fontWeight="600">
-                      Visíveis cam: {getCameraState('cam-porta-1').people}
-                    </text>
-                    <text x="130" y="20" fill="#38bdf8" fontSize="10" fontWeight="800" textAnchor="end">
-                      {sectorOccupancies.entrance?.percentage ?? 0}%
-                    </text>
-                  </g>
-
-                  {/* CÂMERA 01 (Com Cone de Varredura Rotativo) */}
-                  <g
-                    className="camera-station"
-                    transform="translate(298, 456)"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleOpenCamera('cam-porta-1');
-                    }}
-                  >
-                    {/* Grupo Interno de Rotação do Cone de Visão (ancorado em 0,0) */}
-                    <g className={`cam-fov-rotator ${getCameraState('cam-porta-1').running ? 'sweeping' : 'idle'}`}>
-                      <path
-                        d="M 0 0 L -155 -58 A 165 165 0 0 0 -155 58 Z"
-                        fill="url(#coneGradBlue)"
-                      />
-                      <line x1="0" y1="0" x2="-155" y2="-58" stroke="rgba(56, 189, 248, 0.45)" strokeWidth="1" strokeDasharray="3 3" />
-                      <line x1="0" y1="0" x2="-155" y2="58" stroke="rgba(56, 189, 248, 0.45)" strokeWidth="1" strokeDasharray="3 3" />
-                      <path
-                        d="M -115 -43 A 122 122 0 0 0 -115 43"
-                        fill="none"
-                        stroke="rgba(56, 189, 248, 0.35)"
-                        strokeWidth="1.2"
-                        className="fov-arc-pulse"
-                      />
-                    </g>
-                    {/* Corpo da Câmera */}
-                    <g className="camera-node-body">
-                      <circle
-                        cx="0"
-                        cy="0"
-                        r="16"
-                        fill="#091e36"
-                        stroke={getCameraState('cam-porta-1').running ? '#38bdf8' : '#64748b'}
-                        strokeWidth="2"
-                      />
-                      <path d="M -6 -4 L 2 -4 L 6 -1 L 6 4 L -6 4 Z" fill="#38bdf8" />
-                      <circle
-                        cx="11"
-                        cy="-11"
-                        r="4"
-                        fill={getCameraState('cam-porta-1').running ? '#10b981' : '#f59e0b'}
-                      />
-                      <rect x="-28" y="20" width="56" height="16" fill="#071322" stroke="#1e3a5f" rx="4" />
-                      <text x="0" y="31" fill="#7dd3fc" fontSize="8.5" textAnchor="middle" fontWeight="800">
-                        CAM-01
-                      </text>
-                    </g>
-                  </g>
-                </g>
-
-                {/* ========================================================
-                    SETOR 2: PAVILHÃO DE ESTANDES & FEIRA (CAM-02)
-                    ======================================================== */}
-                <g
-                  className={`sector-group ${selectedSector === 'stands' ? 'selected' : ''}`}
-                  onClick={() => setSelectedSector(selectedSector === 'stands' ? null : 'stands')}
-                >
-                  <rect
-                    x="362"
-                    y="52"
-                    width="382"
-                    height="350"
-                    fill="rgba(10, 39, 34, 0.5)"
-                    stroke="#10b981"
-                    strokeWidth="1.8"
-                    rx="8"
-                  />
-                  <rect x="362" y="52" width="382" height="48" fill="rgba(16, 185, 129, 0.08)" rx="8" />
-                  <text x="380" y="72" fill="#34d399" fontSize="9" fontWeight="800" letterSpacing="1.1">
-                    SETOR B1 · ÁREA CENTRAL DE EXPOSIÇÃO
-                  </text>
-                  <text x="380" y="89" fill="#f0f6fc" fontSize="14" fontWeight="800">
-                    Pavilhão de Estandes & Mostra Tecnológica
-                  </text>
-
-                  {/* Ilhas de Estandes Arquitetônicos */}
-                  {BOOTHS.map((b) => (
-                    <g key={b.id} transform={`translate(${b.x}, ${b.y})`} className="booth-unit">
-                      <rect
-                        x="0"
-                        y="0"
-                        width={b.w}
-                        height={b.h}
-                        fill="#0c2924"
-                        stroke="#1e6b58"
-                        strokeWidth="1.3"
-                        rx="5"
-                      />
-                      {/* Balcão Interno do Estande */}
-                      <rect x="8" y="8" width="24" height="8" fill="#15493d" rx="2" />
-                      <text x={b.w - 8} y="15" fill="#34d399" fontSize="7.5" fontWeight="800" textAnchor="end">
-                        {b.code}
-                      </text>
-                      <text x={b.w / 2} y="38" fill="#d1fae5" fontSize="8.5" fontWeight="700" textAnchor="middle">
-                        {b.title}
-                      </text>
-                      {/* Tapete de Acesso do Estande */}
-                      <line x1="20" y1={b.h} x2={b.w - 20} y2={b.h} stroke="#34d399" strokeWidth="2" />
-                    </g>
-                  ))}
-
-                  {/* Corredor Interno da Feira */}
-                  <line
-                    x1="385"
-                    y1="202"
-                    x2="690"
-                    y2="202"
-                    stroke="rgba(52, 211, 153, 0.18)"
-                    strokeWidth="1.2"
-                    strokeDasharray="5 5"
-                  />
-                  <text x="538" y="205" fill="#4f8a78" fontSize="7.5" fontWeight="700" textAnchor="middle" letterSpacing="1.2">
-                    GALERIA DE INOVAÇÃO
-                  </text>
-
-                  {/* Badge de Lotação do Setor B1 */}
-                  <g transform="translate(385, 348)">
-                    <rect x="0" y="0" width="165" height="34" fill="#081525" stroke="#10b981" strokeWidth="1.2" rx="6" />
-                    <circle cx="14" cy="17" r="4" fill="#34d399" />
-                    <text x="26" y="15" fill="#e2e8f0" fontSize="11" fontWeight="800">
-                      {sectorOccupancies.stands?.count ?? 0} pessoas
-                    </text>
-                    <text x="26" y="27" fill="#64748b" fontSize="8" fontWeight="600">
-                      Visíveis cam: {getCameraState('cam-porta-2').people}
-                    </text>
-                    <text x="154" y="21" fill="#34d399" fontSize="10.5" fontWeight="800" textAnchor="end">
-                      {sectorOccupancies.stands?.percentage ?? 0}%
-                    </text>
-                  </g>
-
-                  {/* Indicador de Status de Densidade nos Estandes */}
-                  <g transform="translate(562, 348)">
-                    <rect x="0" y="0" width="155" height="34" fill="rgba(12, 33, 29, 0.85)" stroke="#1b4d3e" rx="6" />
-                    <text x="12" y="15" fill="#6ee7b7" fontSize="8.5" fontWeight="700">
-                      6 BANCADAS ATIVAS
-                    </text>
-                    <text x="12" y="26" fill="#829ab1" fontSize="8">
-                      Capacidade: 180 visitantes
-                    </text>
-                  </g>
-
-                  {/* CÂMERA 02 (Com Cone de Varredura Rotativo) */}
-                  <g
-                    className="camera-station"
-                    transform="translate(712, 108)"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleOpenCamera('cam-porta-2');
-                    }}
-                  >
-                    <g className={`cam-fov-rotator ${getCameraState('cam-porta-2').running ? 'sweeping-wide' : 'idle'}`}>
-                      <path
-                        d="M 0 0 L -180 45 A 188 188 0 0 0 -95 165 Z"
-                        fill="url(#coneGradMint)"
-                      />
-                      <line x1="0" y1="0" x2="-180" y2="45" stroke="rgba(52, 211, 153, 0.45)" strokeWidth="1" strokeDasharray="3 3" />
-                      <line x1="0" y1="0" x2="-95" y2="165" stroke="rgba(52, 211, 153, 0.45)" strokeWidth="1" strokeDasharray="3 3" />
-                      <path
-                        d="M -130 32 A 135 135 0 0 0 -68 118"
-                        fill="none"
-                        stroke="rgba(52, 211, 153, 0.35)"
-                        strokeWidth="1.2"
-                        className="fov-arc-pulse"
-                      />
-                    </g>
-                    <g className="camera-node-body">
-                      <circle
-                        cx="0"
-                        cy="0"
-                        r="16"
-                        fill="#0a2921"
-                        stroke={getCameraState('cam-porta-2').running ? '#34d399' : '#64748b'}
-                        strokeWidth="2"
-                      />
-                      <path d="M -6 -4 L 2 -4 L 6 -1 L 6 4 L -6 4 Z" fill="#34d399" />
-                      <circle
-                        cx="11"
-                        cy="-11"
-                        r="4"
-                        fill={getCameraState('cam-porta-2').running ? '#10b981' : '#f59e0b'}
-                      />
-                      <rect x="-28" y="20" width="56" height="16" fill="#071322" stroke="#1b4d3e" rx="4" />
-                      <text x="0" y="31" fill="#6ee7b7" fontSize="8.5" textAnchor="middle" fontWeight="800">
-                        CAM-02
-                      </text>
-                    </g>
-                  </g>
-                </g>
-
-                {/* ========================================================
-                    SETOR 3: AUDITÓRIO & APRESENTAÇÕES (CAM-03)
-                    ======================================================== */}
-                <g
-                  className={`sector-group ${selectedSector === 'auditorium' ? 'selected' : ''}`}
-                  onClick={() => setSelectedSector(selectedSector === 'auditorium' ? null : 'auditorium')}
-                >
-                  <rect
-                    x="768"
-                    y="52"
-                    width="250"
-                    height="350"
-                    fill="rgba(31, 21, 58, 0.52)"
-                    stroke="#8b5cf6"
-                    strokeWidth="1.8"
-                    rx="8"
-                  />
-                  <rect x="768" y="52" width="250" height="48" fill="rgba(139, 92, 246, 0.09)" rx="8" />
-                  <text x="786" y="72" fill="#c4b5fd" fontSize="9" fontWeight="800" letterSpacing="1.1">
-                    SETOR C1 · PLENÁRIA & KEYNOTES
-                  </text>
-                  <text x="786" y="89" fill="#f0f6fc" fontSize="14" fontWeight="800">
-                    Auditório Principal
-                  </text>
-
-                  {/* Palco Principal Curvo + Púlpito */}
-                  <path
-                    d="M 790 120 L 996 120 L 996 156 Q 893 168 790 156 Z"
-                    fill="#26184a"
-                    stroke="#6d28d9"
-                    strokeWidth="1.5"
-                  />
-                  <rect x="835" y="124" width="116" height="6" fill="#a78bfa" rx="3" opacity="0.6" />
-                  <text x="893" y="146" fill="#ddd6fe" fontSize="9" textAnchor="middle" fontWeight="800" letterSpacing="1">
-                    PALCO PRINCIPAL · UESB
-                  </text>
-
-                  {/* Fileiras Individuais de Assentos Contornados */}
-                  {[190, 222, 254, 286, 318].map((rowY, rIdx) => (
-                    <g key={rowY} transform={`translate(794, ${rowY})`}>
-                      <text x="-6" y="8" fill="#6d5cae" fontSize="7.5" fontWeight="700">
-                        {String.fromCharCode(65 + rIdx)}
-                      </text>
-                      {Array.from({ length: 9 }, (_, cIdx) => {
-                        const seatIndex = rIdx * 9 + cIdx;
-                        const isOccupied = seatIndex < (sectorOccupancies.auditorium?.count ?? 0);
-                        const xOffset = cIdx * 21 + (cIdx >= 4 ? 10 : 0);
-                        return (
-                          <rect
-                            key={cIdx}
-                            x={xOffset}
-                            y="0"
-                            width="15"
-                            height="11"
-                            rx="3"
-                            fill={isOccupied ? '#7c3aed' : '#231742'}
-                            stroke={isOccupied ? '#c4b5fd' : '#4c3585'}
-                            strokeWidth="0.9"
-                          />
-                        );
-                      })}
-                    </g>
-                  ))}
-
-                  {/* Badge de Lotação do Setor C1 */}
-                  <g transform="translate(788, 348)">
-                    <rect x="0" y="0" width="210" height="34" fill="#081525" stroke="#8b5cf6" strokeWidth="1.2" rx="6" />
-                    <circle cx="14" cy="17" r="4" fill="#a78bfa" />
-                    <text x="26" y="15" fill="#e2e8f0" fontSize="11" fontWeight="800">
-                      {sectorOccupancies.auditorium?.count ?? 0} pessoas
-                    </text>
-                    <text x="26" y="27" fill="#64748b" fontSize="8" fontWeight="600">
-                      Visíveis cam: {getCameraState('cam-porta-3').people} · Cap. 140
-                    </text>
-                    <text x="198" y="21" fill="#c4b5fd" fontSize="10.5" fontWeight="800" textAnchor="end">
-                      {sectorOccupancies.auditorium?.percentage ?? 0}%
-                    </text>
-                  </g>
-
-                  {/* CÂMERA 03 (Com Cone de Varredura Rotativo) */}
-                  <g
-                    className="camera-station"
-                    transform="translate(982, 108)"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleOpenCamera('cam-porta-3');
-                    }}
-                  >
-                    <g className={`cam-fov-rotator ${getCameraState('cam-porta-3').running ? 'sweeping' : 'idle'}`}>
-                      <path
-                        d="M 0 0 L -150 65 A 162 162 0 0 0 -55 160 Z"
-                        fill="url(#coneGradPurple)"
-                      />
-                      <line x1="0" y1="0" x2="-150" y2="65" stroke="rgba(167, 139, 250, 0.45)" strokeWidth="1" strokeDasharray="3 3" />
-                      <line x1="0" y1="0" x2="-55" y2="160" stroke="rgba(167, 139, 250, 0.45)" strokeWidth="1" strokeDasharray="3 3" />
-                      <path
-                        d="M -110 48 A 120 120 0 0 0 -40 118"
-                        fill="none"
-                        stroke="rgba(167, 139, 250, 0.35)"
-                        strokeWidth="1.2"
-                        className="fov-arc-pulse"
-                      />
-                    </g>
-                    <g className="camera-node-body">
-                      <circle
-                        cx="0"
-                        cy="0"
-                        r="16"
-                        fill="#22153d"
-                        stroke={getCameraState('cam-porta-3').running ? '#a78bfa' : '#64748b'}
-                        strokeWidth="2"
-                      />
-                      <path d="M -6 -4 L 2 -4 L 6 -1 L 6 4 L -6 4 Z" fill="#a78bfa" />
-                      <circle
-                        cx="11"
-                        cy="-11"
-                        r="4"
-                        fill={getCameraState('cam-porta-3').running ? '#10b981' : '#f59e0b'}
-                      />
-                      <rect x="-28" y="20" width="56" height="16" fill="#071322" stroke="#4c1d95" rx="4" />
-                      <text x="0" y="31" fill="#ddd6fe" fontSize="8.5" textAnchor="middle" fontWeight="800">
-                        CAM-03
-                      </text>
-                    </g>
-                  </g>
-                </g>
-
-                {/* ========================================================
-                    SETOR 4: PRAÇA DE CONVIVÊNCIA, CAFÉ & NETWORKING
-                    ======================================================== */}
-                <g
-                  className={`sector-group ${selectedSector === 'lounge' ? 'selected' : ''}`}
-                  onClick={() => setSelectedSector(selectedSector === 'lounge' ? null : 'lounge')}
-                >
-                  <rect
-                    x="362"
-                    y="428"
-                    width="656"
-                    height="140"
-                    fill="rgba(48, 28, 14, 0.48)"
-                    stroke="#f97316"
-                    strokeWidth="1.8"
-                    rx="8"
-                  />
-                  <rect x="362" y="428" width="656" height="44" fill="rgba(249, 115, 22, 0.08)" rx="8" />
-                  <text x="380" y="446" fill="#fb923c" fontSize="9" fontWeight="800" letterSpacing="1.1">
-                    SETOR D1 · CONFORTO, ALIMENTAÇÃO & CONEXÕES
-                  </text>
-                  <text x="380" y="463" fill="#f0f6fc" fontSize="13.5" fontWeight="800">
-                    Praça de Convivência, Café & Networking
-                  </text>
-
-                  {/* Mesas Bistrô com Cadeiras */}
-                  {[635, 725, 815, 905].map((mx, idx) => (
-                    <g key={idx} transform={`translate(${mx}, 512)`}>
-                      <circle cx="0" cy="-20" r="4" fill="#5c3415" stroke="#9a5b25" strokeWidth="0.8" />
-                      <circle cx="0" cy="20" r="4" fill="#5c3415" stroke="#9a5b25" strokeWidth="0.8" />
-                      <circle cx="-20" cy="0" r="4" fill="#5c3415" stroke="#9a5b25" strokeWidth="0.8" />
-                      <circle cx="20" cy="0" r="4" fill="#5c3415" stroke="#9a5b25" strokeWidth="0.8" />
-                      <circle cx="0" cy="0" r="13" fill="#361e0c" stroke="#c26d27" strokeWidth="1.3" />
-                      <circle cx="0" cy="0" r="3" fill="#fb923c" opacity="0.5" />
-                    </g>
-                  ))}
-
-                  {/* Balcão Café */}
-                  <rect x="955" y="482" width="44" height="68" fill="#2b180a" stroke="#9a5b25" rx="4" />
-                  <text x="977" y="520" fill="#fdba74" fontSize="7.5" fontWeight="700" textAnchor="middle" transform="rotate(-90 977 520)">
-                    CAFETERIA
-                  </text>
-
-                  {/* Badge de Lotação do Setor D1 */}
-                  <g transform="translate(380, 496)">
-                    <rect x="0" y="0" width="185" height="34" fill="#081525" stroke="#ea580c" strokeWidth="1.2" rx="6" />
-                    <circle cx="14" cy="17" r="4" fill="#fb923c" />
-                    <text x="26" y="15" fill="#e2e8f0" fontSize="11" fontWeight="800">
-                      {sectorOccupancies.lounge?.count ?? 0} pessoas
-                    </text>
-                    <text x="26" y="27" fill="#64748b" fontSize="8" fontWeight="600">
-                      Estimativa proporcional de fluxo
-                    </text>
-                    <text x="174" y="21" fill="#fb923c" fontSize="10.5" fontWeight="800" textAnchor="end">
-                      {sectorOccupancies.lounge?.percentage ?? 0}%
-                    </text>
-                  </g>
-                </g>
-
-                {/* ========================================================
-                    MODO FLUXO IA: VETORES E ROTAS DE TRANSIÇÃO MULTICÂMERA
-                    ======================================================== */}
-                {(mapMode === 'flow' || selectedSector !== null) && (
-                  <g className="flow-arrows-layer">
-                    {/* Rota 1: Entrada (CAM-01) -> Pavilhão de Estandes (CAM-02) */}
-                    <path
-                      d="M 230 336 Q 230 210 362 210"
-                      fill="none"
-                      stroke="#38bdf8"
-                      strokeWidth="3.5"
-                      strokeDasharray="10 6"
-                      className="animated-dash-line"
-                    />
-                    <polygon points="356,204 370,210 356,216" fill="#38bdf8" />
-                    <rect x="195" y="242" width="126" height="22" fill="#071526" stroke="#38bdf8" strokeWidth="1" rx="4" />
-                    <text x="258" y="256" fill="#7dd3fc" fontSize="8.5" fontWeight="700" textAnchor="middle">
-                      ROTA CAM-01 ➔ CAM-02
-                    </text>
-
-                    {/* Rota 2: Pavilhão de Estandes (CAM-02) -> Auditório (CAM-03) */}
-                    <path
-                      d="M 744 210 L 768 210"
-                      fill="none"
-                      stroke="#34d399"
-                      strokeWidth="3.5"
-                      strokeDasharray="7 5"
-                      className="animated-dash-line"
-                    />
-                    <polygon points="762,204 775,210 762,216" fill="#34d399" />
-
-                    {/* Rota 3: Pavilhão de Estandes -> Convivência */}
-                    <path
-                      d="M 540 402 L 540 428"
-                      fill="none"
-                      stroke="#fb923c"
-                      strokeWidth="3"
-                      strokeDasharray="6 4"
-                      className="animated-dash-line"
-                    />
-                    <polygon points="534,422 540,434 546,422" fill="#fb923c" />
-                  </g>
-                )}
-
-                {/* ========================================================
-                    MODO HEATMAP: MANCHAS TÉRMICAS DINÂMICAS
-                    ======================================================== */}
-                {mapMode === 'heatmap' && (
-                  <g className="heatmap-glow-layer" style={{ pointerEvents: 'none' }}>
-                    {SECTORS.map((sec) => {
-                      const occ = sectorOccupancies[sec.id];
-                      const count = occ?.count ?? 0;
-                      const intensity = Math.max(0.18, Math.min(0.85, count / Math.max(10, sec.capacity * 0.4)));
-                      const center = sec.anchorPoints[0] || [500, 300];
-                      const rx = Math.min(180, Math.max(55, 50 + count * 4.5));
-                      const ry = Math.min(140, Math.max(45, 40 + count * 3.5));
-                      return (
-                        <g key={sec.id}>
-                          <ellipse
-                            cx={center[0] + 35}
-                            cy={center[1]}
-                            rx={rx}
-                            ry={ry}
-                            fill={count >= 8 ? '#ef4444' : count >= 3 ? '#f59e0b' : sec.color}
-                            opacity={intensity}
-                            filter="url(#thermalBlur)"
-                          />
-                          {count > 0 && (
-                            <ellipse
-                              cx={center[0] + 35}
-                              cy={center[1]}
-                              rx={rx * 0.55}
-                              ry={ry * 0.55}
-                              fill={count >= 5 ? '#fef08a' : '#34d399'}
-                              opacity={Math.min(0.75, intensity + 0.15)}
-                              filter="url(#thermalBlur)"
-                            />
-                          )}
-                        </g>
-                      );
-                    })}
-                  </g>
-                )}
-
-                {/* ========================================================
-                    MARCADORES DINÂMICOS DE VISITANTES (SOMENTE QUANDO HÁ PESSOAS!)
-                    ======================================================== */}
-                <g className="dynamic-people-nodes">
-                  {SECTORS.map((sec) => {
-                    const occ = sectorOccupancies[sec.id];
-                    const nodeCount = Math.min(sec.anchorPoints.length, occ?.count ?? 0);
-                    if (nodeCount <= 0) return null;
-                    return Array.from({ length: nodeCount }, (_, idx) => {
-                      const [px, py] = sec.anchorPoints[idx];
-                      const globalId = occ?.trackedIds[idx];
-                      return (
-                        <g key={`${sec.id}-person-${idx}`} transform={`translate(${px}, ${py})`}>
-                          <circle
-                            cx="0"
-                            cy="0"
-                            r="10"
-                            fill="none"
-                            stroke={sec.color}
-                            strokeWidth="1.2"
-                            className="person-ping-ring"
-                          />
-                          <circle
-                            cx="0"
-                            cy="0"
-                            r="4.5"
-                            fill={sec.color}
-                            stroke="#06101e"
-                            strokeWidth="1.5"
-                          />
-                          {globalId && (
-                            <g transform="translate(0, -11)">
-                              <rect x="-28" y="-11" width="56" height="12" fill="rgba(7, 16, 29, 0.9)" stroke={sec.color} strokeWidth="0.7" rx="3" />
-                              <text x="0" y="-2.5" fill="#f8fafc" fontSize="6.8" fontWeight="700" textAnchor="middle">
-                                {globalId.slice(-6)}
-                              </text>
-                            </g>
-                          )}
-                        </g>
-                      );
-                    });
-                  })}
-                </g>
-              </svg>
+                <MousePointer size={14} />
+                <span>Navegar no Mapa 3D</span>
+              </button>
+              <button
+                type="button"
+                className={`interaction-mode-btn edit ${interactionMode === 'edit-camera' ? 'active' : ''}`}
+                onClick={() => setInteractionMode('edit-camera')}
+                title="Arraste qualquer câmera diretamente pelo chão do cenário 3D sem girar o mapa"
+              >
+                <Move size={14} />
+                <span>Arrastar / Posicionar Câmeras</span>
+              </button>
             </div>
 
-            {/* RODAPÉ TÉCNICO E LEGENDA DO MAPA */}
-            <div className="canvas-footer-legend">
-              <div className="legend-left-group">
-                <span className="legend-label">ESCALA DE DENSIDADE:</span>
-                <div className="legend-gradient-bar">
-                  <span>Livre (0%)</span>
-                  <div className="gradient-stripe" />
-                  <span>Crítico (&gt;85%)</span>
-                </div>
-              </div>
-              <div className="legend-items">
-                {SECTORS.map((s) => (
-                  <span key={s.id} className="legend-item">
-                    <i style={{ background: s.color }} />
-                    {s.name.split('&')[0].trim()}
-                  </span>
-                ))}
-              </div>
+            <div className="camera-3d-controls">
+              <button
+                type="button"
+                className={`cam-ctrl-btn ${showCoverageCones ? 'active' : ''}`}
+                onClick={() => setShowCoverageCones((v) => !v)}
+                title="Mostrar ou ocultar cones 3D de cobertura das 6 câmeras"
+              >
+                <Eye size={13} />
+                <span>{showCoverageCones ? 'Cones de Visão On' : 'Cones Off'}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`cam-ctrl-btn ${showCoverageOverlap ? 'active' : ''}`}
+                onClick={() => setShowCoverageOverlap((v) => !v)}
+                title="Destacar sobreposição luminosa entre áreas cobertas pelas câmeras"
+              >
+                <Layers size={13} />
+                <span>{showCoverageOverlap ? 'Sobreposição On' : 'Sobreposição'}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`cam-ctrl-btn ${showArchLabels ? 'active' : ''}`}
+                onClick={() => setShowArchLabels((v) => !v)}
+                title="Mostrar ou ocultar etiquetas das estruturas do campus"
+              >
+                <MapPin size={13} />
+                <span>{showArchLabels ? 'Rótulos 3D On' : 'Rótulos Off'}</span>
+              </button>
+
+              <button
+                type="button"
+                className="cam-ctrl-btn reset-view-btn"
+                onClick={() => {
+                  setActiveSectorId('sec-geral');
+                  setResetSignal((n) => n + 1);
+                }}
+                title="Redefinir visualização para o ângulo inicial do campus"
+              >
+                <RotateCcw size={13} />
+                <span>Redefinir Visão 3D</span>
+              </button>
+
+              <button
+                type="button"
+                className="cam-ctrl-btn toggle-panel-btn"
+                onClick={() => setIsCamPanelOpen((o) => !o)}
+                title={isCamPanelOpen ? 'Recolher painel lateral de câmeras' : 'Abrir painel de gerenciamento das 6 câmeras'}
+              >
+                {isCamPanelOpen ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+                <span>{isCamPanelOpen ? 'Ocultar Painel' : 'Painel de Câmeras (6)'}</span>
+              </button>
             </div>
           </div>
 
-          {/* ========================================================
-              DOCK DE CÂMERAS AO VIVO (MOSAICO DE STREAMING DIRETO NO MAPA)
-              ======================================================== */}
-          {showCameraDock && (
-            <section className="live-cameras-dock" aria-label="Câmeras ao vivo no mapa">
-              <div className="dock-header">
-                <div className="dock-title-row">
-                  <Radio size={15} className="dock-radio-icon" />
-                  <h3>CÂMERAS MONITORADAS EM TEMPO REAL (SINAL ÓPTICO DIRETO)</h3>
-                  <span className="dock-subtitle">Clique em qualquer câmera para ampliar ou recalibrar</span>
+          {/* VIEWPORT WEBGL THREE.JS COM GEOMETRIA 3D REAL */}
+          <div className="map-viewport-wrapper expanded-full-right">
+            <Fentec3DScene
+              mapMode={mapMode}
+              cameras={monitoringCameras}
+              selectedCameraId={selectedCameraId}
+              interactionMode={interactionMode}
+              showCoverageCones={showCoverageCones}
+              showCoverageOverlap={showCoverageOverlap}
+              showArchLabels={showArchLabels}
+              cameraTelemetry={cameraTelemetryMap}
+              trackedPeople={trackedPeople3D}
+              viewTargetRequest={viewTargetRequest}
+              resetSignal={resetSignal}
+              onSelectCamera={(camId) => handleSelectAndFocusCamera(camId, false)}
+              onUpdateCameraPosition={handleUpdateCameraPosition}
+            />
+
+            {/* Guia discreto de controles de mouse no rodapé interno da cena */}
+            <div className="scene-mouse-guide">
+              <span>
+                <strong>Botão Esquerdo + Arrastar:</strong> Girar 3D
+              </span>
+              <span className="guide-sep">·</span>
+              <span>
+                <strong>Botão Direito + Arrastar:</strong> Deslocar (Pan)
+              </span>
+              <span className="guide-sep">·</span>
+              <span>
+                <strong>Scroll:</strong> Zoom Suave
+              </span>
+              <span className="guide-sep">·</span>
+              <span>
+                <strong>Duplo Clique:</strong> Centralizar Local
+              </span>
+            </div>
+
+            {saveToast && (
+              <div className="cam-save-toast">
+                <CheckCircle2 size={15} />
+                <span>{saveToast}</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* PAINEL LATERAL DISCRETO DE GERENCIAMENTO E EDIÇÃO DAS 6 CÂMERAS */}
+        {isCamPanelOpen && (
+          <aside className="camera-manager-drawer" aria-label="Gerenciamento das 6 Câmeras de Monitoramento">
+            {/* Lista das 6 Câmeras Cadastradas */}
+            <div className="cam-drawer-section">
+              <div className="cam-drawer-header">
+                <div>
+                  <span className="sidebar-kicker">GERENCIAMENTO ESPACIAL</span>
+                  <h3>Câmeras de Monitoramento (6)</h3>
                 </div>
                 <button
-                  className="dock-refresh-btn"
-                  onClick={() => void startAllCameras()}
-                  title="Garantir que todas as 3 câmeras estejam rodando"
+                  type="button"
+                  className="btn-save-small"
+                  onClick={handleSaveCameras}
+                  title="Salvar todas as posições e orientações"
                 >
-                  <RefreshCw size={13} />
-                  <span>Sincronizar 3 Câmeras</span>
+                  <Save size={13} />
+                  <span>Salvar</span>
                 </button>
               </div>
 
-              <div className="dock-cameras-grid">
-                {SECTORS.filter((s) => Boolean(s.camId)).map((sec) => {
-                  const camId = sec.camId!;
-                  const camInfo = cameras.find((c) => c.id === camId);
-                  const st = getCameraState(camId);
-                  const isStarting = Boolean(startingCams[camId]);
-                  const hasStreamError = Boolean(streamFailed[camId]);
-                  const nonce = streamNonce[camId] || 0;
+              <div className="cam-6-list">
+                {monitoringCameras.map((cam) => {
+                  const isSel = cam.id === selectedCameraId;
+                  const tel = cam.physicalCamId ? cameraTelemetryMap[cam.physicalCamId] : undefined;
+                  const isLive = Boolean(tel?.running);
 
                   return (
-                    <article
-                      key={camId}
-                      className={`dock-cam-card ${st.running ? 'is-running' : 'is-offline'}`}
-                      style={{ '--cam-accent': sec.color } as React.CSSProperties}
+                    <button
+                      key={cam.id}
+                      type="button"
+                      className={`cam-6-item ${isSel ? 'selected' : ''}`}
+                      style={{ '--item-color': cam.color } as React.CSSProperties}
+                      onClick={() => handleSelectAndFocusCamera(cam.id, true)}
                     >
-                      <div className="dock-cam-top">
-                        <div className="dock-cam-id">
-                          <span className="dock-cam-badge" style={{ borderColor: sec.color, color: sec.color }}>
-                            {sec.camLabel}
-                          </span>
-                          <div>
-                            <strong>{camInfo?.name || sec.name.split('&')[0]}</strong>
-                            <small>{sec.name}</small>
-                          </div>
+                      <div className="cam-6-item-top">
+                        <span className="cam-6-color-bar" style={{ background: cam.color }} />
+                        <div className="cam-6-item-titles">
+                          <strong>{cam.name}</strong>
+                          <small>{cam.locationLabel}</small>
                         </div>
-                        <div className="dock-cam-status">
-                          <span className={`status-pill-mini ${st.running ? 'online' : st.connecting || isStarting ? 'connecting' : 'offline'}`}>
-                            <i />
-                            {st.running ? `${st.fps || 5.0} FPS` : st.connecting || isStarting ? 'CONECTANDO' : 'PARADA'}
-                          </span>
-                        </div>
+                        <span className={`cam-6-status-pill ${isLive ? 'live' : 'ready'}`}>
+                          {isLive ? `LIVE · ${tel?.people ?? 0}` : `${Math.round(cam.yaw)}°`}
+                        </span>
                       </div>
-
-                      <div className="dock-cam-viewport" onClick={() => handleOpenCamera(camId)}>
-                        {st.running && !hasStreamError ? (
-                          <>
-                            <img
-                              src={`${AI_URL}/portal/${encodeURIComponent(camId)}/stream?v=${nonce}`}
-                              alt={`Stream ao vivo ${camId}`}
-                              className="dock-cam-img"
-                              onError={() => {
-                                setStreamFailed((prev) => ({ ...prev, [camId]: true }));
-                              }}
-                            />
-                            <div className="dock-cam-hud-top">
-                              <span className="hud-live-tag"><i /> AO VIVO · YOLO11-SEG</span>
-                            </div>
-                            <div className="dock-cam-hud-bottom">
-                              <span><Users size={11} /> <b>{st.people}</b> visíveis</span>
-                              <span><ArrowDownLeft size={11} /> <b>{st.entries}</b> entr.</span>
-                              <span><ArrowUpRight size={11} /> <b>{st.exits}</b> saídas</span>
-                            </div>
-                          </>
-                        ) : (
-                          <div className="dock-cam-placeholder">
-                            {st.connecting || isStarting ? (
-                              <>
-                                <RefreshCw size={22} className="spin" />
-                                <strong>Inicializando stream RTSP...</strong>
-                                <small>Aguardando quadros da câmera {sec.camLabel}</small>
-                              </>
-                            ) : (
-                              <>
-                                <WifiOff size={22} />
-                                <strong>Sinal de vídeo em espera</strong>
-                                <button
-                                  type="button"
-                                  className="dock-start-btn"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void startCameraWorker(camId);
-                                  }}
-                                >
-                                  <Play size={12} /> Iniciar {sec.camLabel}
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </article>
+                    </button>
                   );
                 })}
               </div>
-            </section>
-          )}
-        </div>
+            </div>
 
-        {/* PAINEL LATERAL: TELEMETRIA POR SETOR & RASTREAMENTO RE-ID */}
-        <aside className="map-sidebar-panel">
-          <div className="panel-box-header">
-            <h3>OCUPAÇÃO & TELEMETRIA POR ZONA</h3>
-            <span className="badge-live-mini"><i /> TEMPO REAL</span>
-          </div>
-
-          <div className="sector-cards-list">
-            {SECTORS.map((sec) => {
-              const occ = sectorOccupancies[sec.id] || {
-                count: 0,
-                directVisible: 0,
-                percentage: 0,
-                status: 'low',
-                trackedIds: [],
-              };
-              const isSelected = selectedSector === sec.id;
-              const camState = sec.camId ? getCameraState(sec.camId) : null;
-
-              return (
-                <div
-                  key={sec.id}
-                  className={`sector-info-card ${isSelected ? 'active-card' : ''} status-${occ.status}`}
-                  onClick={() => setSelectedSector(isSelected ? null : sec.id)}
+            {/* Editor Interativo da Câmera Selecionada */}
+            <div className="cam-drawer-section cam-editor-box">
+              <div className="cam-editor-head">
+                <div className="cam-editor-badge-row">
+                  <span className="cam-editor-code" style={{ background: selectedCamera.color }}>
+                    {selectedCamera.code}
+                  </span>
+                  <div>
+                    <h4>Editor Interativo de Câmera</h4>
+                    <small>Ajustes refletidos em tempo real no cone 3D</small>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn-center-cam"
+                  onClick={() => handleSelectAndFocusCamera(selectedCamera.id, true)}
+                  title="Centralizar mapa nesta câmera"
                 >
-                  <div className="card-top-row">
-                    <span className="sector-code-pill" style={{ color: sec.color, borderColor: sec.color, background: sec.accentBg }}>
-                      {sec.code}
-                    </span>
-                    <div className="sector-name-col">
-                      <strong>{sec.name}</strong>
-                      <small>{sec.subtitle}</small>
-                    </div>
-                    <div className="sector-num-badge">
-                      <span className="count-bold" style={{ color: occ.count > 0 ? sec.color : undefined }}>
-                        {occ.count}
-                      </span>
-                      <small className="cap-sub">/ {sec.capacity}</small>
-                    </div>
-                  </div>
+                  <Focus size={13} />
+                  <span>Focar</span>
+                </button>
+              </div>
 
-                  {/* Barra de Progresso de Capacidade */}
-                  <div className="sector-progress-track">
-                    <div
-                      className="progress-fill"
-                      style={{
-                        width: `${Math.max(occ.count > 0 ? 4 : 0, occ.percentage)}%`,
-                        backgroundColor: sec.color,
-                      }}
-                    />
-                  </div>
+              {/* Nome Editável */}
+              <div className="editor-field">
+                <label htmlFor="cam-name-input">Nome do Equipamento</label>
+                <input
+                  id="cam-name-input"
+                  type="text"
+                  className="editor-text-input"
+                  value={selectedCamera.name}
+                  onChange={(e) => updateCameraConfig(selectedCamera.id, { name: e.target.value })}
+                />
+              </div>
 
-                  <div className="card-bottom-row">
-                    <span className="percentage-tag">
-                      {occ.percentage}% lotação · {sec.areaSqm}m²
-                    </span>
-                    {sec.camId && camState && (
+              {/* Botão Rápido para Arrastar a Câmera no Mapa */}
+              <div className="editor-drag-toggle-row">
+                <button
+                  type="button"
+                  className={`btn-toggle-drag-mode ${interactionMode === 'edit-camera' ? 'active' : ''}`}
+                  onClick={() =>
+                    setInteractionMode((m) => (m === 'edit-camera' ? 'navigate' : 'edit-camera'))
+                  }
+                >
+                  <Move size={14} />
+                  <span>
+                    {interactionMode === 'edit-camera'
+                      ? 'Modo Arrastar Ativo: Arraste a câmera no mapa 3D'
+                      : 'Ativar Arraste Manual desta Câmera no Mapa'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Coordenadas X / Y no Mapa */}
+              <div className="editor-xy-grid">
+                <div className="editor-field">
+                  <label htmlFor="cam-x-input">Posição X (Leste-Oeste)</label>
+                  <input
+                    id="cam-x-input"
+                    type="number"
+                    min={40}
+                    max={3140}
+                    className="editor-num-input"
+                    value={Math.round(selectedCamera.x)}
+                    onChange={(e) =>
+                      updateCameraConfig(selectedCamera.id, {
+                        x: Math.max(40, Math.min(3140, Number(e.target.value) || 0)),
+                      })
+                    }
+                  />
+                </div>
+                <div className="editor-field">
+                  <label htmlFor="cam-y-input">Posição Y (Norte-Sul)</label>
+                  <input
+                    id="cam-y-input"
+                    type="number"
+                    min={120}
+                    max={2180}
+                    className="editor-num-input"
+                    value={Math.round(selectedCamera.y)}
+                    onChange={(e) =>
+                      updateCameraConfig(selectedCamera.id, {
+                        y: Math.max(120, Math.min(2180, Number(e.target.value) || 0)),
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Rotação Horizontal 360° */}
+              <div className="editor-slider-group">
+                <div className="slider-label-row">
+                  <span>Rotação Horizontal (360°)</span>
+                  <strong>{Math.round(selectedCamera.yaw)}°</strong>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={360}
+                  step={1}
+                  value={selectedCamera.yaw}
+                  onChange={(e) =>
+                    updateCameraConfig(selectedCamera.id, { yaw: Number(e.target.value) })
+                  }
+                />
+                <div className="compass-quick-btns">
+                  <button
+                    type="button"
+                    onClick={() => updateCameraConfig(selectedCamera.id, { yaw: 180 })}
+                    title="Apontar para a Esquerda (Oeste)"
+                  >
+                    ← Esquerda (180°)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateCameraConfig(selectedCamera.id, { yaw: 270 })}
+                    title="Apontar para o Norte (Acima)"
+                  >
+                    ↑ Norte (270°)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateCameraConfig(selectedCamera.id, { yaw: 0 })}
+                    title="Apontar para a Direita (Leste)"
+                  >
+                    → Direita (0°)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateCameraConfig(selectedCamera.id, { yaw: 90 })}
+                    title="Apontar para o Sul (Abaixo)"
+                  >
+                    ↓ Sul (90°)
+                  </button>
+                </div>
+              </div>
+
+              {/* Inclinação Vertical (Pitch) */}
+              <div className="editor-slider-group">
+                <div className="slider-label-row">
+                  <span>Inclinação Vertical (Cima / Baixo)</span>
+                  <strong>{selectedCamera.pitch}°</strong>
+                </div>
+                <input
+                  type="range"
+                  min={-75}
+                  max={-5}
+                  step={1}
+                  value={selectedCamera.pitch}
+                  onChange={(e) =>
+                    updateCameraConfig(selectedCamera.id, { pitch: Number(e.target.value) })
+                  }
+                />
+              </div>
+
+              {/* Altura de Instalação (m) */}
+              <div className="editor-slider-group">
+                <div className="slider-label-row">
+                  <span>Altura de Instalação</span>
+                  <strong>{selectedCamera.height.toFixed(1)} m</strong>
+                </div>
+                <input
+                  type="range"
+                  min={2.0}
+                  max={15.0}
+                  step={0.5}
+                  value={selectedCamera.height}
+                  onChange={(e) =>
+                    updateCameraConfig(selectedCamera.id, { height: Number(e.target.value) })
+                  }
+                />
+              </div>
+
+              {/* Ângulo de Visão (FOV) e Alcance da Área Coberta */}
+              <div className="editor-xy-grid">
+                <div className="editor-slider-group">
+                  <div className="slider-label-row">
+                    <span>Ângulo (FOV)</span>
+                    <strong>{selectedCamera.fov}°</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={25}
+                    max={120}
+                    step={1}
+                    value={selectedCamera.fov}
+                    onChange={(e) =>
+                      updateCameraConfig(selectedCamera.id, { fov: Number(e.target.value) })
+                    }
+                  />
+                </div>
+
+                <div className="editor-slider-group">
+                  <div className="slider-label-row">
+                    <span>Alcance do Cone</span>
+                    <strong>{Math.round(selectedCamera.range / 10)} m</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={140}
+                    max={750}
+                    step={10}
+                    value={selectedCamera.range}
+                    onChange={(e) =>
+                      updateCameraConfig(selectedCamera.id, { range: Number(e.target.value) })
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Vínculo com Câmera Física / Stream de Contagem de Pessoas */}
+              <div className="editor-field">
+                <label htmlFor="cam-phys-select">Vínculo com Câmera Física (Contagem IA)</label>
+                <select
+                  id="cam-phys-select"
+                  className="editor-select-input"
+                  value={selectedCamera.physicalCamId}
+                  onChange={(e) =>
+                    updateCameraConfig(selectedCamera.id, { physicalCamId: e.target.value })
+                  }
+                >
+                  <option value="">Sem vínculo ativo (Apenas planejamento 3D)</option>
+                  <option value="cam-porta-1">cam-porta-1 (Worker IA Porta 1)</option>
+                  <option value="cam-porta-2">cam-porta-2 (Worker IA Porta 2)</option>
+                  <option value="cam-porta-3">cam-porta-3 (Worker IA Porta 3)</option>
+                </select>
+              </div>
+
+              {/* Status Real de Conexão e Contagem da Câmera Selecionada */}
+              {selectedCamera.physicalCamId ? (
+                <div className="cam-real-telemetry-box">
+                  <div className="telemetry-box-head">
+                    <span className={`tel-dot ${selectedCamTelemetry?.running ? 'on' : 'off'}`} />
+                    <strong>
+                      {selectedCamTelemetry?.running
+                        ? `Conectada (${selectedCamTelemetry.fps.toFixed(1)} FPS)`
+                        : 'Câmera física parada'}
+                    </strong>
+                    {selectedCamTelemetry?.running ? (
                       <button
                         type="button"
-                        className={`cam-tag-btn ${camState.running ? 'online' : 'offline'}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenCamera(sec.camId!);
-                        }}
-                        title="Clique para abrir o vídeo ao vivo desta câmera"
+                        className="btn-mini-stream"
+                        onClick={() => setPipCamera(selectedCamera.physicalCamId)}
                       >
-                        <Video size={11} />
-                        <span>{sec.camLabel} · {camState.running ? `${camState.fps || 5} FPS` : 'Iniciar'}</span>
-                        <i />
+                        <Video size={12} /> Ver Vídeo
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-mini-stream start"
+                        disabled={startingCam === selectedCamera.physicalCamId}
+                        onClick={() => void startPhysicalCameraWorker(selectedCamera.physicalCamId)}
+                      >
+                        <Play size={12} />{' '}
+                        {startingCam === selectedCamera.physicalCamId ? 'Ativando...' : 'Iniciar IA'}
                       </button>
                     )}
                   </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* FEED DE TRANSIÇÕES RE-ID EM TEMPO REAL */}
-          <div className="reid-live-feed-box">
-            <div className="feed-box-header">
-              <Sparkles size={14} className="feed-icon" />
-              <strong>Rastreamento Global (ReID)</strong>
-              <span className="feed-count">{activeTracking?.unique_people ?? 0} IDs</span>
-            </div>
-            {recentTransitions.length > 0 ? (
-              <div className="reid-events-mini-list">
-                {recentTransitions.map((ev, i) => (
-                  <div key={`${ev.global_id}-${ev.timestamp}-${i}`} className="reid-event-item">
-                    <CheckCircle2 size={12} className="reid-ev-icon" />
-                    <div className="reid-ev-text">
-                      <strong>{ev.global_id}</strong>
-                      <small>
-                        {ev.camera_id === 'cam-porta-1'
-                          ? 'CAM-01 · Entrada'
-                          : ev.camera_id === 'cam-porta-2'
-                          ? 'CAM-02 · Estandes'
-                          : 'CAM-03 · Auditório'}
-                      </small>
+                  {selectedCamTelemetry?.running && (
+                    <div className="telemetry-box-metrics">
+                      <div>
+                        <small>Visíveis</small>
+                        <strong>{selectedCamTelemetry.people}</strong>
+                      </div>
+                      <div>
+                        <small>Entradas</small>
+                        <strong>{selectedCamTelemetry.entries}</strong>
+                      </div>
+                      <div>
+                        <small>Saídas</small>
+                        <strong>{selectedCamTelemetry.exits}</strong>
+                      </div>
                     </div>
-                    <time>{new Date(ev.timestamp * 1000).toLocaleTimeString('pt-BR')}</time>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="reid-empty-copy">
-                Câmeras monitorando as passagens. Assim que visitantes cruzarem os setores, seus IDs anônimos aparecerão aqui.
-              </p>
-            )}
-          </div>
+                  )}
+                </div>
+              ) : (
+                <div className="cam-unlinked-note">
+                  Câmera posicionada no mapa 3D. Associe um Worker IA acima quando o equipamento físico estiver conectado.
+                </div>
+              )}
 
-          {/* Destaque de Arquitetura IA */}
-          <div className="ai-insight-box">
-            <div className="insight-header">
-              <ShieldCheck size={16} className="insight-icon" />
-              <strong>Privacidade & Precisão (LGPD)</strong>
+              {/* Ações de Salvar e Redefinir Posicionamento */}
+              <div className="editor-actions-footer">
+                <button type="button" className="btn-editor-save" onClick={handleSaveCameras}>
+                  <Save size={14} />
+                  <span>Salvar Posicionamento</span>
+                </button>
+                <div className="editor-reset-row">
+                  <button
+                    type="button"
+                    className="btn-editor-reset"
+                    onClick={handleResetSelectedCamera}
+                  >
+                    <RotateCcw size={12} /> Redefinir {selectedCamera.code}
+                  </button>
+                  <button type="button" className="btn-editor-reset" onClick={handleResetAllCameras}>
+                    <RotateCcw size={12} /> Redefinir Todas (6)
+                  </button>
+                </div>
+              </div>
             </div>
-            <p>
-              Os cones ópticos no mapa refletem as 3 câmeras Intelbras em operação. A contagem utiliza contato de base dos pés
-              (stance footpoint) e ReID sem armazenamento biométrico facial.
-            </p>
-          </div>
-        </aside>
+          </aside>
+        )}
       </div>
 
-      {/* ========================================================
-          MODAL PICTURE-IN-PICTURE (INSPEÇÃO DE CÂMERA AO VIVO)
-          ======================================================== */}
-      {pipCamera && (
-        <div className="pip-video-overlay">
-          <div className="pip-header">
-            <div className="pip-title">
-              <span className={`pip-live-dot ${getCameraState(pipCamera).running ? 'online' : ''}`} />
-              <Video size={14} />
-              <span>
-                {cameras.find((c) => c.id === pipCamera)?.name || pipCamera} ·{' '}
-                {getCameraState(pipCamera).running ? `${getCameraState(pipCamera).fps} FPS` : 'Conectando...'}
-              </span>
+      {/* PAINÉIS INFERIORES ABAIXO DO MAPA: COBERTURA POR SETOR + STREAMS DE VÍDEO REAIS */}
+      <section className="map-bottom-grid two-cols">
+        {/* Card 1: Indicadores Reais e Cobertura por Região do Evento */}
+        <div className="sidebar-card">
+          <div className="sidebar-card-head">
+            <div>
+              <span className="sidebar-kicker">MONITORAMENTO ESPACIAL POR REGIÃO</span>
+              <h3>Regiões Monitoradas & Fluxo Real</h3>
             </div>
-            <div className="pip-actions">
-              <button
-                className="pip-retry-btn"
-                onClick={() => void startCameraWorker(pipCamera)}
-                title="Reiniciar / Sincronizar stream"
-              >
-                <RefreshCw size={13} />
-              </button>
-              <button className="pip-close-btn" onClick={() => setPipCamera(null)} title="Fechar (Esc)">
-                <X size={15} />
-              </button>
-            </div>
+            <Activity size={15} className="text-sky-400" />
           </div>
-          <div className="pip-body">
-            {getCameraState(pipCamera).running ? (
+
+          <div className="sector-coverage-table">
+            {sectorRealSummary.map((sec) => (
+              <div
+                key={sec.id}
+                className="sector-cov-row"
+                onClick={() => focusOnSector(sec.id)}
+                title="Clique para centralizar o mapa 3D nesta região"
+              >
+                <div className="sector-cov-info">
+                  <span className="sec-cov-dot" style={{ background: sec.color }} />
+                  <div>
+                    <strong>{sec.name}</strong>
+                    <small>{sec.camerasCount} câmera(s) cobrindo a região</small>
+                  </div>
+                </div>
+                <div className="sector-cov-metrics">
+                  {sec.hasActiveStream ? (
+                    <>
+                      <span className="cov-badge live">
+                        ● {sec.realVisible} visíveis agora
+                      </span>
+                      <span className="cov-sub">
+                        ↙ {sec.realEntries} entr. · ↗ {sec.realExits} saíd.
+                      </span>
+                    </>
+                  ) : (
+                    <span className="cov-badge standby">Cobertura 3D posicionada</span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Card 2: Streams de Visão Computacional Vinculados às Câmeras do Mapa */}
+        <div className="sidebar-card cameras-live-card">
+          <div className="sidebar-card-head">
+            <div>
+              <span className="sidebar-kicker">STREAMS DE VISÃO COMPUTACIONAL ATIVOS</span>
+              <h3>Câmeras Físicas & Vídeos no Evento</h3>
+            </div>
+            <Radio size={15} className="text-sky-400" />
+          </div>
+
+          <div className="bottom-cameras-grid">
+            {monitoringCameras
+              .filter((c) => Boolean(c.physicalCamId))
+              .map((cam) => {
+                const state = cameraTelemetryMap[cam.physicalCamId] || {
+                  running: false,
+                  people: 0,
+                  entries: 0,
+                  exits: 0,
+                  fps: 0,
+                };
+                const isStarting = startingCam === cam.physicalCamId;
+
+                return (
+                  <div
+                    key={cam.id}
+                    className={`sidebar-cam-item ${state.running ? 'online' : 'offline'}`}
+                  >
+                    <div className="sidebar-cam-top">
+                      <div className="sidebar-cam-title">
+                        <span
+                          className="cam-dot"
+                          style={{ background: state.running ? '#10b981' : '#f59e0b' }}
+                        />
+                        <div>
+                          <strong>{cam.name}</strong>
+                          <small>
+                            {cam.locationLabel} ({cam.physicalCamId})
+                          </small>
+                        </div>
+                      </div>
+                      <span className={`cam-badge-state ${state.running ? 'on' : 'off'}`}>
+                        {state.running ? `${state.fps.toFixed(1)} FPS` : 'PARADA'}
+                      </span>
+                    </div>
+
+                    {state.running && (
+                      <div
+                        className="sidebar-cam-preview"
+                        onClick={() => {
+                          handleSelectAndFocusCamera(cam.id, true);
+                          setPipCamera(cam.physicalCamId);
+                        }}
+                        title="Clique para ampliar o vídeo e focar na câmera 3D"
+                      >
+                        <img
+                          src={`${AI_URL}/portal/${encodeURIComponent(cam.physicalCamId)}/stream`}
+                          alt={cam.name}
+                          loading="lazy"
+                        />
+                        <div className="preview-overlay-bar">
+                          <span>👁 {state.people} visíveis</span>
+                          <span>↙ {state.entries} entr.</span>
+                          <span>↗ {state.exits} saíd.</span>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="sidebar-cam-actions">
+                      <button
+                        type="button"
+                        className="cam-action-btn"
+                        onClick={() => handleSelectAndFocusCamera(cam.id, true)}
+                      >
+                        <Navigation size={12} /> Localizar 3D
+                      </button>
+                      {state.running ? (
+                        <button
+                          type="button"
+                          className="cam-action-btn primary"
+                          onClick={() => setPipCamera(cam.physicalCamId)}
+                        >
+                          <Video size={12} /> Ampliar Stream
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="cam-action-btn primary"
+                          disabled={isStarting}
+                          onClick={() => void startPhysicalCameraWorker(cam.physicalCamId)}
+                        >
+                          <Play size={12} /> {isStarting ? 'Iniciando...' : 'Iniciar Vídeo IA'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        </div>
+      </section>
+
+      {/* MODAL PICTURE-IN-PICTURE (PiP) DE STREAM AO VIVO */}
+      {pipCamera && (
+        <div className="map-pip-modal">
+          <div className="pip-header">
+            <div className="pip-title-box">
+              {cameraTelemetryMap[pipCamera]?.running ? (
+                <Wifi size={14} className="text-emerald-400" />
+              ) : (
+                <WifiOff size={14} className="text-amber-400" />
+              )}
+              <strong>
+                {monitoringCameras.find((c) => c.physicalCamId === pipCamera)?.name || pipCamera}
+              </strong>
+            </div>
+            <button
+              type="button"
+              className="pip-close-btn"
+              onClick={() => setPipCamera(null)}
+              aria-label="Fechar stream"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          <div className="pip-video-frame">
+            {cameraTelemetryMap[pipCamera]?.running ? (
               <img
-                src={`${AI_URL}/portal/${encodeURIComponent(pipCamera)}/stream?v=${streamNonce[pipCamera] || 0}`}
-                alt="Câmera ao vivo"
-                className="pip-stream-image"
+                src={`${AI_URL}/portal/${encodeURIComponent(pipCamera)}/stream`}
+                alt={`Stream ao vivo ${pipCamera}`}
+                className="pip-live-stream"
               />
             ) : (
-              <div className="pip-placeholder">
-                <RefreshCw size={22} className="spin" />
-                <span>Conectando ao stream da câmera...</span>
-                <button className="dock-start-btn" onClick={() => void startCameraWorker(pipCamera)}>
-                  <Play size={12} /> Forçar Início
+              <div className="pip-offline-msg">
+                <p>Esta câmera não está processando vídeo no momento.</p>
+                <button
+                  type="button"
+                  disabled={startingCam === pipCamera}
+                  onClick={() => void startPhysicalCameraWorker(pipCamera)}
+                >
+                  <Play size={14} />
+                  <span>{startingCam === pipCamera ? 'Iniciando IA...' : 'Ativar Stream IA Agora'}</span>
                 </button>
               </div>
             )}
           </div>
-          <div className="pip-footer">
-            <span>Visíveis: <b>{getCameraState(pipCamera).people}</b></span>
-            <span>Entradas: <b>{getCameraState(pipCamera).entries}</b></span>
-            <span>Saídas: <b>{getCameraState(pipCamera).exits}</b></span>
+
+          <div className="pip-footer-metrics">
+            <span>
+              Pessoas visíveis: <strong>{cameraTelemetryMap[pipCamera]?.people ?? 0}</strong>
+            </span>
+            <span>
+              Entradas: <strong>{cameraTelemetryMap[pipCamera]?.entries ?? 0}</strong>
+            </span>
+            <span>
+              Saídas: <strong>{cameraTelemetryMap[pipCamera]?.exits ?? 0}</strong>
+            </span>
+            <span>
+              Taxa: <strong>{(cameraTelemetryMap[pipCamera]?.fps ?? 0).toFixed(1)} FPS</strong>
+            </span>
           </div>
         </div>
       )}

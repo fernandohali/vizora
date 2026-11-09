@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 
 const API_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:4000`;
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8001`;
 const FlowCompositionChart = lazy(() => import('./components/FlowCompositionChart'));
 
 type Stats = {
@@ -53,15 +53,15 @@ const initialStats: Stats = {
 function formatNumber(value: number) { return value.toLocaleString('pt-BR'); }
 function formatTime(value: string) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? 'â€”' : date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 function exportEvents(events: Event[]) {
   const quote = (value: string) => `"${value.replace(/"/g, '""')}"`;
   const rows = [
-    ['DireÃ§Ã£o', 'CÃ¢mera', 'HorÃ¡rio', 'Snapshot'],
+    ['Direção', 'Câmera', 'Horário', 'Snapshot'],
     ...events.map((event) => [
-      event.eventType === 'ENTRY' ? 'Entrada' : 'SaÃ­da',
-      event.camera?.name || event.cameraId || 'CÃ¢mera',
+      event.eventType === 'ENTRY' ? 'Entrada' : 'Saída',
+      event.camera?.name || event.cameraId || 'Câmera',
       formatTime(event.timestamp),
       event.snapshotPath || '',
     ]),
@@ -187,7 +187,7 @@ function App() {
   const displayedOnlineCameras = cameraList.filter(camera => camera.status === 'ONLINE').length;
   const flowData = useMemo(() => [
     { label: 'Entradas', value: stats.totalEntries, color: '#1688ee' },
-    { label: 'SaÃ­das', value: stats.totalExits, color: '#f6a96b' },
+    { label: 'Saídas', value: stats.totalExits, color: '#f6a96b' },
   ], [stats.totalEntries, stats.totalExits]);
   const flowDomain = Math.max(stats.totalEntries, stats.totalExits, 1) * 1.16;
 
@@ -203,15 +203,15 @@ function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a className="brand" href="#painel" aria-label="UEFlux IA, inÃ­cio">
+        <a className="brand" href="#painel" aria-label="UEFlux IA, início">
           <span className="brand-mark" aria-hidden="true" />
           <span className="brand-copy">
             <strong>UEFlux<span> IA</span></strong>
             <small>MONITORAMENTO INTELIGENTE</small>
           </span>
         </a>
-        <div className="side-label">OPERAÃ‡ÃƒO</div>
-        <nav className="side-nav" aria-label="NavegaÃ§Ã£o operacional">
+        <div className="side-label">OPERAÇÃO</div>
+        <nav className="side-nav" aria-label="Navegação operacional">
           <a
             className={`nav-item ${isDashboardView ? 'active' : ''}`}
             href="#painel"
@@ -225,7 +225,7 @@ function App() {
             href="#cameras"
           >
             <Video size={18} />
-            <span>CÃ¢meras</span>
+            <span>Câmeras</span>
             <span className="nav-count">{displayedOnlineCameras}</span>
             {isCamerasView && <i />}
           </a>
@@ -234,7 +234,7 @@ function App() {
             href="#eventos"
           >
             <Clock3 size={18} />
-            <span>HistÃ³rico de acessos</span>
+            <span>Histórico de acessos</span>
             {isEventsView && <i />}
           </a>
           <a
@@ -250,8 +250,8 @@ function App() {
           </a>
         </nav>
 
-        <div className="side-label" style={{ marginTop: '1.25rem' }}>CENTRO DE INTELIGÃŠNCIA</div>
-        <nav className="side-nav" aria-label="InteligÃªncia espacial do evento">
+        <div className="side-label" style={{ marginTop: '1.25rem' }}>CENTRO DE INTELIGÊNCIA</div>
+        <nav className="side-nav" aria-label="Inteligência espacial do evento">
           <a
             className={`nav-item ${isLiveMapView ? 'active' : ''}`}
             href="#mapa-vivo"
@@ -274,7 +274,7 @@ function App() {
             href="#experiencia-ao-vivo"
           >
             <Sparkles size={18} />
-            <span>ExperiÃªncia ao Vivo</span>
+            <span>Experiência ao Vivo</span>
             <span className="nav-tag-demo">DEMO</span>
             {isDemoExperienceView && <i />}
           </a>
@@ -290,24 +290,24 @@ function App() {
       </aside>
 
       <main className="main-content" id="inicio">
-        {/* VIEW 1: CÃ‚MERAS - Sem o painel de fluxo, apenas as cÃ¢meras */}
+        {/* VIEW 1: CÂMERAS - Sem o painel de fluxo, apenas as câmeras */}
         {isCamerasView && (
           <div className="content-wrap" id="cameras">
             <CameraWall cameras={cameraList} />
             <footer className="page-footer">
-              <span>UEFlux IA <b>Â·</b> Universidade Estadual do Sudoeste da Bahia</span>
-              <span>Ãšltima sincronizaÃ§Ã£o: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
+              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
         )}
 
-        {/* VIEW 2: HISTÃ“RICO DE ACESSOS */}
+        {/* VIEW 2: HISTÓRICO DE ACESSOS */}
         {isEventsView && (
           <div className="content-wrap" id="eventos">
             <EventHistory cameras={cameraList} />
             <footer className="page-footer">
-              <span>UEFlux IA <b>Â·</b> Universidade Estadual do Sudoeste da Bahia</span>
-              <span>Ãšltima sincronizaÃ§Ã£o: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
+              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
         )}
@@ -317,8 +317,8 @@ function App() {
           <div className="content-wrap" id="pessoas">
             <SavedPeople cameras={cameraList} />
             <footer className="page-footer">
-              <span>UEFlux IA <b>Â·</b> Universidade Estadual do Sudoeste da Bahia</span>
-              <span>Ãšltima sincronizaÃ§Ã£o: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
+              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
         )}
@@ -333,8 +333,8 @@ function App() {
               portalLive={portalLive}
             />
             <footer className="page-footer">
-              <span>UEFlux IA <b>Â·</b> Universidade Estadual do Sudoeste da Bahia</span>
-              <span>Ãšltima sincronizaÃ§Ã£o: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
+              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
         )}
@@ -349,13 +349,13 @@ function App() {
               portalLive={portalLive}
             />
             <footer className="page-footer">
-              <span>UEFlux IA <b>Â·</b> Universidade Estadual do Sudoeste da Bahia</span>
-              <span>Ãšltima sincronizaÃ§Ã£o: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
+              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
         )}
 
-        {/* VIEW 6: EXPERIÃŠNCIA AO VIVO (DEMONSTRAÃ‡ÃƒO EM 3 ETAPAS) */}
+        {/* VIEW 6: EXPERIÊNCIA AO VIVO (DEMONSTRAÇÃO EM 3 ETAPAS) */}
         {isDemoExperienceView && (
           <div className="content-wrap" id="experiencia-ao-vivo">
             <DemoExperience
@@ -363,8 +363,8 @@ function App() {
               globalTracking={globalTracking}
             />
             <footer className="page-footer">
-              <span>UEFlux IA <b>Â·</b> Universidade Estadual do Sudoeste da Bahia</span>
-              <span>Ãšltima sincronizaÃ§Ã£o: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
+              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
         )}
@@ -374,8 +374,8 @@ function App() {
           <div className="content-wrap" id="replay">
             <EventReplay stats={stats} />
             <footer className="page-footer">
-              <span>UEFlux IA <b>Â·</b> Universidade Estadual do Sudoeste da Bahia</span>
-              <span>Ãšltima sincronizaÃ§Ã£o: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
+              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
         )}
@@ -385,25 +385,25 @@ function App() {
           <div className="content-wrap" id="painel">
             <section className="page-heading">
               <div>
-                <div className="eyebrow"><span className="eyebrow-dot" /> FEIRA ACADÃŠMICA Â· UESB</div>
+                <div className="eyebrow"><span className="eyebrow-dot" /> FEIRA ACADÊMICA · UESB</div>
                 <h1>Painel de fluxo</h1>
-                <p>Acompanhe a ocupaÃ§Ã£o e a movimentaÃ§Ã£o dos acessos em tempo real.</p>
+                <p>Acompanhe a ocupação e a movimentação dos acessos em tempo real.</p>
               </div>
             </section>
 
             {!liveData && (
               <div className="demo-banner">
                 <Radio size={15} />
-                <span>Sem conexÃ£o com a API. Indicadores indisponÃ­veis; os valores zerados nÃ£o significam ausÃªncia de pessoas.</span>
+                <span>Sem conexão com a API. Indicadores indisponíveis; os valores zerados não significam ausência de pessoas.</span>
                 <button onClick={() => void refresh()}>Tentar novamente</button>
               </div>
             )}
 
             <section className="metric-grid" aria-label="Indicadores do dia">
               <MetricCard
-                label="Pessoas visÃ­veis agora"
+                label="Pessoas visíveis agora"
                 value={formatNumber(visiblePeople)}
-                note="DetecÃ§Ãµes ativas nas cÃ¢meras"
+                note="Detecções ativas nas câmeras"
                 icon={<Users size={19} />}
                 tone="blue"
                 trend="AO VIVO"
@@ -417,15 +417,15 @@ function App() {
                 trend="ENTRADAS"
               />
               <MetricCard
-                label="SaÃ­das hoje"
+                label="Saídas hoje"
                 value={formatNumber(stats.totalExits)}
                 note="Pessoas que deixaram o local"
                 icon={<ArrowUpRight size={19} />}
                 tone="orange"
-                trend="SAÃDAS"
+                trend="SAÍDAS"
               />
               <MetricCard
-                label="OcupaÃ§Ã£o estimada"
+                label="Ocupação estimada"
                 value={formatNumber(Math.max(visiblePeople, stats.estimatedOccupancy, globalTracking?.estimated_occupancy ?? 0))}
                 note="Pessoas estimadas no local"
                 icon={<Activity size={19} />}
@@ -436,33 +436,33 @@ function App() {
 
             <section className="overview-grid">
               <article className="panel occupancy-panel">
-                <div className="panel-heading"><div><div className="section-kicker">ACOMPANHAMENTO</div><h2>OcupaÃ§Ã£o do local</h2></div><span className="live-tag"><i /> AO VIVO</span></div>
+                <div className="panel-heading"><div><div className="section-kicker">ACOMPANHAMENTO</div><h2>Ocupação do local</h2></div><span className="live-tag"><i /> AO VIVO</span></div>
                 <div className="occupancy-details">
                   <div className="occupancy-copy">
                     <div className="occupancy-summary">
                       <strong>{formatNumber(Math.max(visiblePeople, stats.estimatedOccupancy, globalTracking?.estimated_occupancy ?? 0))}</strong>
-                      <span>{visiblePeople > 0 ? (visiblePeople === 1 ? 'pessoa visÃ­vel no local' : 'pessoas visÃ­veis no local') : 'pessoas presentes estimadas'}</span>
+                      <span>{visiblePeople > 0 ? (visiblePeople === 1 ? 'pessoa visível no local' : 'pessoas visíveis no local') : 'pessoas presentes estimadas'}</span>
                     </div>
                     <div className="occupancy-context">
                       <span className="occupancy-context-line" />
-                      <span>{formatNumber(visiblePeople)} detecÃ§Ãµes visÃ­veis nas cÃ¢meras em processamento{stats.estimatedOccupancy > 0 ? ` Â· ${formatNumber(stats.estimatedOccupancy)} pelo fluxo do dia` : ''}</span>
+                      <span>{formatNumber(visiblePeople)} detecções visíveis nas câmeras em processamento{stats.estimatedOccupancy > 0 ? ` · ${formatNumber(stats.estimatedOccupancy)} pelo fluxo do dia` : ''}</span>
                     </div>
                   </div>
-                  <div className="flow-chart" role="img" aria-label={`Fluxo de hoje: ${formatNumber(stats.totalEntries)} entradas e ${formatNumber(stats.totalExits)} saÃ­das`}>
+                  <div className="flow-chart" role="img" aria-label={`Fluxo de hoje: ${formatNumber(stats.totalEntries)} entradas e ${formatNumber(stats.totalExits)} saídas`}>
                     <div className="flow-chart-heading"><span>FLUXO DE HOJE</span><span>Pessoas</span></div>
-                    <Suspense fallback={<div className="chart-loading">Carregando grÃ¡ficoâ€¦</div>}>
+                    <Suspense fallback={<div className="chart-loading">Carregando gráfico…</div>}>
                       <FlowCompositionChart data={flowData} domain={flowDomain} />
                     </Suspense>
                   </div>
                 </div>
-                <div className="data-footnote"><ShieldCheck size={14} /> Contagem anÃ´nima por cruzamento de linha virtual</div>
+                <div className="data-footnote"><ShieldCheck size={14} /> Contagem anônima por cruzamento de linha virtual</div>
               </article>
 
               <article className="panel status-panel">
                 <div className="panel-heading"><div><div className="section-kicker">INFRAESTRUTURA</div><h2>Status do sistema</h2></div><button className="icon-button small" onClick={() => void refresh()} aria-label="Atualizar status"><RefreshCw size={16} className={loading ? 'spin' : ''} /></button></div>
-                <div className="status-row"><span className={`status-symbol ${liveData ? 'green' : 'amber'}`}>{liveData ? <Wifi size={17} /> : <WifiOff size={17} />}</span><div><strong>ServiÃ§o de contagem</strong><small>YOLO Â· ByteTrack</small></div><span className={`status-value ${liveData ? '' : 'waiting'}`}><i />{liveData ? 'Operacional' : 'Sem resposta'}</span></div>
-                <div className="status-row"><span className="status-symbol cyan"><Signal size={17} /></span><div><strong>ConexÃ£o em tempo real</strong><small>WebSocket</small></div><span className={`status-value ${connected ? '' : 'waiting'}`}><i />{connected ? 'Conectado' : 'Aguardando'}</span></div>
-                <div className="status-row"><span className={`status-symbol ${liveData ? 'green' : 'amber'}`}>{liveData ? <Wifi size={17} /> : <WifiOff size={17} />}</span><div><strong>API de dados</strong><small>Gateway UEFlux</small></div><span className={`status-value ${liveData ? '' : 'waiting'}`}><i />{liveData ? 'DisponÃ­vel' : 'Sem resposta'}</span></div>
+                <div className="status-row"><span className={`status-symbol ${liveData ? 'green' : 'amber'}`}>{liveData ? <Wifi size={17} /> : <WifiOff size={17} />}</span><div><strong>Serviço de contagem</strong><small>YOLO · ByteTrack</small></div><span className={`status-value ${liveData ? '' : 'waiting'}`}><i />{liveData ? 'Operacional' : 'Sem resposta'}</span></div>
+                <div className="status-row"><span className="status-symbol cyan"><Signal size={17} /></span><div><strong>Conexão em tempo real</strong><small>WebSocket</small></div><span className={`status-value ${connected ? '' : 'waiting'}`}><i />{connected ? 'Conectado' : 'Aguardando'}</span></div>
+                <div className="status-row"><span className={`status-symbol ${liveData ? 'green' : 'amber'}`}>{liveData ? <Wifi size={17} /> : <WifiOff size={17} />}</span><div><strong>API de dados</strong><small>Gateway UEFlux</small></div><span className={`status-value ${liveData ? '' : 'waiting'}`}><i />{liveData ? 'Disponível' : 'Sem resposta'}</span></div>
                 <div className="system-note"><span className="system-note-icon"><ShieldCheck size={16} /></span><p><strong>Privacidade em primeiro lugar</strong><br />O sistema conta passagens sem identificar pessoas.</p></div>
               </article>
             </section>
@@ -473,7 +473,7 @@ function App() {
             <section className="lower-grid">
               <article className="panel cameras-panel" id="cameras">
                 <div className="panel-heading">
-                  <div><div className="section-kicker">MONITORAMENTO</div><h2>VisÃ£o das cÃ¢meras</h2></div>
+                  <div><div className="section-kicker">MONITORAMENTO</div><h2>Visão das câmeras</h2></div>
                   <a className="text-action" href="#cameras">Ver ao vivo <ChevronRight size={15} /></a>
                 </div>
                 <div className="camera-grid">
@@ -482,20 +482,20 @@ function App() {
               </article>
               <article className="panel events-panel" id="eventos">
                 <div className="panel-heading">
-                  <div><div className="section-kicker">ÃšLTIMAS MOVIMENTAÃ‡Ã•ES</div><h2>Eventos recentes</h2></div>
+                  <div><div className="section-kicker">ÚLTIMAS MOVIMENTAÇÕES</div><h2>Eventos recentes</h2></div>
                   <button className="icon-button small" onClick={() => exportEvents(events)} aria-label="Exportar eventos" title="Exportar eventos"><Download size={16} /></button>
                 </div>
                 <div className="events-list">
                   {events.slice(0, 5).map((event) => <EventRow key={event.id} event={event} />)}
                   {events.length === 0 && <div className="empty-state">Nenhum evento registrado ainda.</div>}
                 </div>
-                <a className="all-events" href="#eventos">Ver histÃ³rico completo <ChevronRight size={14} /></a>
+                <a className="all-events" href="#eventos">Ver histórico completo <ChevronRight size={14} /></a>
               </article>
             </section>
 
             <footer className="page-footer">
-              <span>UEFlux IA <b>Â·</b> Universidade Estadual do Sudoeste da Bahia</span>
-              <span>Ãšltima sincronizaÃ§Ã£o: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
+              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
         )}
@@ -516,14 +516,14 @@ function CameraTile({ camera, index }: { camera: CameraInfo; index: number }) {
         </div>
         <div className="camera-center">
           <span className="camera-orbit"><Video size={22} /></span>
-          <span>{online ? 'Clique para ver ao vivo' : 'CÃ¢mera sem sinal'}</span>
+          <span>{online ? 'Clique para ver ao vivo' : 'Câmera sem sinal'}</span>
         </div>
         <span className="camera-time">{formatTime(new Date().toISOString())}</span>
       </div>
       <div className="camera-meta">
         <div>
           <strong>{camera.name}</strong>
-          <small>{camera.location || 'LocalizaÃ§Ã£o nÃ£o informada'}</small>
+          <small>{camera.location || 'Localização não informada'}</small>
         </div>
         <span className={`camera-health ${online ? '' : 'offline'}`}><i />{online ? 'Online' : 'Offline'}</span>
       </div>
@@ -533,7 +533,7 @@ function CameraTile({ camera, index }: { camera: CameraInfo; index: number }) {
 
 function EventRow({ event }: { event: Event }) {
   const entry = event.eventType === 'ENTRY';
-  return <div className="event-row"><span className={`event-icon ${entry ? 'entry' : 'exit'}`}>{entry ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}</span><div className="event-info"><strong>{entry ? 'Entrada detectada' : 'SaÃ­da detectada'}{!event.validated ? ' Â· nÃ£o validada' : ''}</strong><small>{event.camera?.name || event.cameraId || 'CÃ¢mera'}{event.globalId ? ` Â· ${event.globalId}` : ''}</small></div><time>{formatTime(event.timestamp)}</time></div>;
+  return <div className="event-row"><span className={`event-icon ${entry ? 'entry' : 'exit'}`}>{entry ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}</span><div className="event-info"><strong>{entry ? 'Entrada detectada' : 'Saída detectada'}{!event.validated ? ' · não validada' : ''}</strong><small>{event.camera?.name || event.cameraId || 'Câmera'}{event.globalId ? ` · ${event.globalId}` : ''}</small></div><time>{formatTime(event.timestamp)}</time></div>;
 }
 
 export { App };

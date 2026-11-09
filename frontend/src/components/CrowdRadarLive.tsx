@@ -43,6 +43,6 @@ export function CrowdRadarLive({ portalLive }: { portalLive: Record<string, { ru
     </article>)}</div>
     <h2>Alertas para a equipe</h2>
     {alerts.length ? alerts.map(alert => <article className={`crowd-live-alert ${alert.level}`} key={alert.id}><div><strong>{alert.name}: {alert.level === 'critical' ? 'densidade crítica' : 'fila ou concentração crescente'}</strong><p>{alert.people} pessoas detectadas · {alert.density}% da capacidade</p></div><button onClick={() => setAcknowledged(previous => ({ ...previous, [alert.id]: !previous[alert.id] }))}>{acknowledged[alert.id] ? 'Reabrir' : 'Marcar atendido'}</button></article>) : <p>Nenhuma zona acima dos limites de atenção.</p>}
-    <p className="crowd-live-note">A planta espacial é ilustrativa: associe as câmeras às zonas físicas corretas e configure a capacidade por área antes de usar os alertas em operação. Áreas sem câmera mostram “Sem medição”.</p>
+    <p className="crowd-live-note">A planta espacial é ilustrativa: associe as câmeras às zonas físicas corretas e configure a capacidade por área antes de usar os alertas em operação. Áreas sem câmera mostram "Sem medição".</p>
   </section>;
 }
