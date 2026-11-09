@@ -158,6 +158,21 @@ Acessos:
 - **API do Motor de IA Python:** [http://localhost:8000](http://localhost:8000) (Docs: `/docs`)
 - **Streaming WebRTC MediaMTX:** [http://localhost:8889](http://localhost:8889)
 
+### Execução local com GPU AMD no Windows
+
+No Windows 11 24H2 ou mais recente, o serviço de IA pode usar Windows ML com uma exportação ONNX. Para a RX 7600, o runtime seleciona o provedor de GPU quando o driver e o provedor estão disponíveis. Esse caminho é local e não depende do modelo OpenVINO/CPU do Compose.
+
+No PowerShell, a partir de `ai-service`, instale as dependências Python do projeto e gere/teste o modelo:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts\export_rx7600_model.py
+```
+
+Inicie o serviço local com esse mesmo Python na porta `8001`. Se `ai-service/models/yolo11n-seg.onnx` existir, o portal o seleciona automaticamente no Windows; caso contrário, mantém o modelo configurado. O status do portal informa o provedor reportado pelo runtime. A primeira exportação baixa `yolo11n-seg.pt` se os pesos ainda não estiverem no cache.
+
 ---
 
 ## ⚖️ Observação Sobre Licenciamento do YOLO (Ultralytics)
@@ -165,3 +180,14 @@ Acessos:
 O framework Ultralytics YOLO é distribuído sob licença **AGPL-3.0** (código aberto com compartilhamento mútuo) ou licença Enterprise comercial.
 - Para **pesquisa acadêmica, desenvolvimento interno na universidade ou projetos open-source mantidos pela UESB**, a licença AGPL-3.0 é perfeitamente aderente.
 - Caso o sistema venha a ser comercializado como software fechado (SaaS proprietário), a arquitetura do UEFlux IA foi construída com desacoplamento: o módulo de detecção pode ser substituído por modelos de licença permissiva como **YOLOv10 (Apache 2.0)** ou **RT-DETR (Apache 2.0)** via exportação ONNX sem impacto no restante da aplicação.
+
+### Perfil RX 7600 com FPS priorizado
+
+No PowerShell, dentro de `ai-service`, gere o detector YOLO11n ONNX e inicie o servico nativo:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\export_rx7600_detector.py
+.\scripts\run_rx7600.ps1
+```
+
+Esse perfil usa caixas delimitadoras em vez das mascaras do modelo de segmentacao. A base da caixa continua servindo como ponto dos pes da contagem. Para preservar mascaras, defina `UEFLUX_PERSON_MODEL` para `models\yolo11n-seg.onnx` antes de iniciar o servico.
