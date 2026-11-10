@@ -21,7 +21,7 @@ import { savePortalCamera, usePortalCamerasList, type PortalCameraItem } from '.
 import { PortalMonitor } from './PortalMonitor';
 import { MetricCard } from './MetricCard';
 
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8001`;
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
 const API_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:4000`;
 
 type CameraInfo = {

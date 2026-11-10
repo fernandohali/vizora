@@ -23,7 +23,7 @@ import {
 import './SavedPeople.css';
 
 const API_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:4000`;
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8001`;
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
 const LABELS_STORAGE_KEY = 'ueflux_person_labels_v1';
 const NOTES_STORAGE_KEY = 'ueflux_person_notes_v1';
 

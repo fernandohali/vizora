@@ -4,7 +4,7 @@ import { DEFAULT_GEOMETRY, PortalGeometryEditor, validateGeometry, type PortalGe
 import { PORTAL_CAMERAS, usePortalCamerasList } from './portalCameras';
 import './PortalMonitor.css';
 
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8001`;
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
 const KEY_PREFIX = 'ueflux-portal-geometry-v1-';
 const INITIAL_CAMERA = PORTAL_CAMERAS[0].id;
 
@@ -29,10 +29,10 @@ const storedGeometry = (id: string): PortalGeometry => {
   return clone(DEFAULT_GEOMETRY);
 };
 
-const SOURCES_STORAGE_KEY = 'ueflux-portal-sources-v1';
+const SOURCES_STORAGE_KEY = 'ueflux-portal-sources-v2';
 const DEFAULT_PORTAL_SOURCES: Record<string, string> = {
-  'cam-porta-1': 'https://www.youtube.com/watch?v=hMWSUCXkj6w',
-  'cam-porta-2': 'https://www.youtube.com/watch?v=huYIgYbYQgM',
+  'cam-porta-1': 'rtsp://admin:admin@10.8.113.210:554/cam/realmonitor?channel=1&subtype=0',
+  'cam-porta-2': 'rtsp://admin:admin@10.8.113.210:554/cam/realmonitor?channel=2&subtype=0',
 };
 
 export function PortalMonitor() {
@@ -81,7 +81,7 @@ export function PortalMonitor() {
           if (mounted) setStatus(next);
         }
       } catch {
-        if (mounted) setError('Não foi possível acessar o serviço Python na porta 8001.');
+        if (mounted) setError('Não foi possível acessar o serviço Python na porta 8000.');
       }
     }
     void poll();

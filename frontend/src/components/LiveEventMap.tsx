@@ -98,15 +98,15 @@ const STORAGE_KEY_CAMERAS = 'ueflux_fentec2026_cameras_v4';
 const DEFAULT_PHYSICAL_SOURCES: Record<string, { label: string; sourceUrl: string }> = {
   'cam-porta-1': {
     label: 'Worker IA #1 (cam-porta-1)',
-    sourceUrl: 'https://www.youtube.com/watch?v=hMWSUCXkj6w',
+    sourceUrl: 'rtsp://admin:admin@10.8.113.210:554/cam/realmonitor?channel=1&subtype=0',
   },
   'cam-porta-2': {
     label: 'Worker IA #2 (cam-porta-2)',
-    sourceUrl: 'https://www.youtube.com/watch?v=huYIgYbYQgM',
+    sourceUrl: 'rtsp://admin:admin@10.8.113.210:554/cam/realmonitor?channel=2&subtype=0',
   },
   'cam-porta-3': {
     label: 'Worker IA #3 (cam-porta-3)',
-    sourceUrl: 'https://www.youtube.com/watch?v=huYIgYbYQgM',
+    sourceUrl: 'rtsp://admin:admin@10.8.113.210:554/cam/realmonitor?channel=3&subtype=0',
   },
 };
 
@@ -380,7 +380,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
     }
   }, [monitoringCameras]);
 
-  const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8001`;
+  const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
 
   // Buscar telemetria real dos workers de câmera IA ativos
   const fetchCameraStatuses = useCallback(async () => {
@@ -418,7 +418,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           camera_id: physicalCamId,
-          source: sourceInfo?.sourceUrl || 'https://www.youtube.com/watch?v=hMWSUCXkj6w',
+          source: sourceInfo?.sourceUrl || '',
           model_name: 'yolo11n-seg.pt',
           confidence: 0.2,
         }),

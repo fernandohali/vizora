@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import './GlobalTracking.css';
 
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8001`;
+const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
 
 type Observation = {
   global_id: string;
