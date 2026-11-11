@@ -380,7 +380,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
     }
   }, [monitoringCameras]);
 
-  const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
+  const AI_URL = import.meta.env.VITE_AI_URL ?? (['localhost', '127.0.0.1'].includes(window.location.hostname) ? `http://${window.location.hostname}:8000` : '/ai');
 
   // Buscar telemetria real dos workers de câmera IA ativos
   const fetchCameraStatuses = useCallback(async () => {

@@ -15,11 +15,11 @@ import {
   Activity, ArrowDownLeft, ArrowUpRight, Camera, ChevronRight, PanelLeftClose, PanelLeftOpen,
   Clock3, Download, Radio, RefreshCw, ShieldCheck,
   Signal, UserCheck, Users, Video, Wifi, WifiOff,
-  Compass, AlertTriangle, Sparkles, History
+  Compass, AlertTriangle, Sparkles, History, LogOut,
 } from 'lucide-react';
 
-const API_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:4000`;
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
+const API_URL = import.meta.env.VITE_API_URL ?? (['localhost', '127.0.0.1'].includes(window.location.hostname) ? `http://${window.location.hostname}:4000` : '');
+const AI_URL = import.meta.env.VITE_AI_URL ?? (['localhost', '127.0.0.1'].includes(window.location.hostname) ? `http://${window.location.hostname}:8000` : '/ai');
 const FlowCompositionChart = lazy(() => import('./components/FlowCompositionChart'));
 
 type Stats = {
@@ -184,7 +184,16 @@ function App() {
       status: portalLive[id]?.running ? 'ONLINE' : (existing?.status || 'OFFLINE'),
     };
   });
-  const cameraList = portalCameraList;
+  // Portas fixas + câmeras extras cadastradas no backend (ex.: câmeras avulsas da VLAN).
+  const cameraList = [
+    ...portalCameraList,
+    ...cameras
+      .filter((camera) => !portalCameraList.some((portal) => portal.id === camera.id))
+      .map((camera) => ({
+        ...camera,
+        status: portalLive[camera.id]?.running ? 'ONLINE' : 'OFFLINE',
+      })),
+  ];
   const displayedOnlineCameras = cameraList.filter(camera => camera.status === 'ONLINE').length;
   const flowData = useMemo(() => [
     { label: 'Entradas', value: stats.totalEntries, color: '#1688ee' },
@@ -204,11 +213,11 @@ function App() {
   return (
     <div className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       <aside className="sidebar">
-        <a className="brand" href="#painel" aria-label="UEFlux IA, início">
+        <a className="brand" href="#painel" aria-label="VIZORA, início">
           <span className="brand-mark" aria-hidden="true" />
           <span className="brand-copy">
-            <strong>UEFlux<span> IA</span></strong>
-            <small>MONITORAMENTO INTELIGENTE</small>
+            <strong>VIZOR<span>A</span></strong>
+            <small>VISÃO INTELIGENTE DE AMBIENTES</small>
           </span>
         </a>
         <button
@@ -237,7 +246,7 @@ function App() {
           >
             <Video size={18} />
             <span>Visão das câmeras</span>
-            <span className="nav-count">{displayedOnlineCameras}</span>
+            <span className="nav-count" title={`${displayedOnlineCameras} câmeras ativas de ${cameraList.length} cadastradas`}>{displayedOnlineCameras}/{cameraList.length}</span>
             {isCamerasView && <i />}
           </a>
           <a
@@ -298,6 +307,10 @@ function App() {
             {isReplayView && <i />}
           </a>
         </nav>
+        <a className="nav-item nav-logout" href="/logout" title="Sair do painel">
+          <LogOut size={18} />
+          <span>Sair</span>
+        </a>
       </aside>
 
       <main className="main-content" id="inicio">
@@ -306,7 +319,7 @@ function App() {
           <div className="content-wrap" id="cameras">
             <CameraWall cameras={cameraList} />
             <footer className="page-footer">
-              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
@@ -317,7 +330,7 @@ function App() {
           <div className="content-wrap" id="eventos">
             <EventHistory cameras={cameraList} />
             <footer className="page-footer">
-              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
@@ -328,7 +341,7 @@ function App() {
           <div className="content-wrap" id="pessoas">
             <SavedPeople cameras={cameraList} />
             <footer className="page-footer">
-              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
@@ -344,7 +357,7 @@ function App() {
               portalLive={portalLive}
             />
             <footer className="page-footer">
-              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
@@ -360,7 +373,7 @@ function App() {
               portalLive={portalLive}
             />
             <footer className="page-footer">
-              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
@@ -374,7 +387,7 @@ function App() {
               globalTracking={globalTracking}
             />
             <footer className="page-footer">
-              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
@@ -385,7 +398,7 @@ function App() {
           <div className="content-wrap" id="replay">
             <EventReplay stats={stats} />
             <footer className="page-footer">
-              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>
@@ -473,7 +486,7 @@ function App() {
                 <div className="panel-heading"><div><div className="section-kicker">INFRAESTRUTURA</div><h2>Status do sistema</h2></div><button className="icon-button small" onClick={() => void refresh()} aria-label="Atualizar status"><RefreshCw size={16} className={loading ? 'spin' : ''} /></button></div>
                 <div className="status-row"><span className={`status-symbol ${liveData ? 'green' : 'amber'}`}>{liveData ? <Wifi size={17} /> : <WifiOff size={17} />}</span><div><strong>Serviço de contagem</strong><small>YOLO · ByteTrack</small></div><span className={`status-value ${liveData ? '' : 'waiting'}`}><i />{liveData ? 'Operacional' : 'Sem resposta'}</span></div>
                 <div className="status-row"><span className="status-symbol cyan"><Signal size={17} /></span><div><strong>Conexão em tempo real</strong><small>WebSocket</small></div><span className={`status-value ${connected ? '' : 'waiting'}`}><i />{connected ? 'Conectado' : 'Aguardando'}</span></div>
-                <div className="status-row"><span className={`status-symbol ${liveData ? 'green' : 'amber'}`}>{liveData ? <Wifi size={17} /> : <WifiOff size={17} />}</span><div><strong>API de dados</strong><small>Gateway UEFlux</small></div><span className={`status-value ${liveData ? '' : 'waiting'}`}><i />{liveData ? 'Disponível' : 'Sem resposta'}</span></div>
+                <div className="status-row"><span className={`status-symbol ${liveData ? 'green' : 'amber'}`}>{liveData ? <Wifi size={17} /> : <WifiOff size={17} />}</span><div><strong>API de dados</strong><small>Gateway VIZORA</small></div><span className={`status-value ${liveData ? '' : 'waiting'}`}><i />{liveData ? 'Disponível' : 'Sem resposta'}</span></div>
                 <div className="system-note"><span className="system-note-icon"><ShieldCheck size={16} /></span><p><strong>Privacidade em primeiro lugar</strong><br />O sistema conta passagens sem identificar pessoas.</p></div>
               </article>
             </section>
@@ -505,7 +518,7 @@ function App() {
             </section>
 
             <footer className="page-footer">
-              <span>UEFlux IA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
+              <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
             </footer>
           </div>

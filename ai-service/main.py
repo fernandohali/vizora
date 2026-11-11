@@ -86,12 +86,23 @@ def _save_camera_geometry(
         pass
 
 
+def _portal_sources() -> Dict[str, str]:
+    """Fonte de cada camera do portal: variavel PORTA_N_RTSP_URL das portas fixas
+    ou o campo source salvo em portal_geometries.json (inclui cameras extras)."""
+    saved = _load_saved_geometries()
+    sources: Dict[str, str] = {}
+    for cam_id in list(PORTAL_SOURCE_ENV) + [c for c in saved if c not in PORTAL_SOURCE_ENV]:
+        env_name = PORTAL_SOURCE_ENV.get(cam_id, "")
+        src = (os.getenv(env_name, "").strip() if env_name else "") or str(saved.get(cam_id, {}).get("source", "")).strip()
+        sources[cam_id] = src
+    return sources
+
+
 @app.on_event("startup")
 def auto_start_configured_portals():
     saved_geoms = _load_saved_geometries()
-    for cam_id, env_name in PORTAL_SOURCE_ENV.items():
+    for cam_id, source in _portal_sources().items():
         geom = saved_geoms.get(cam_id, {})
-        source = (os.getenv(env_name, "").strip() or str(geom.get("source", "")).strip())
         if not source or cam_id in portal_workers:
             continue
         entry_line = geom.get("entry_line") or [[DEFAULT_ENTRY[0][0], 0.78], [DEFAULT_ENTRY[1][0], 0.78]]
@@ -288,11 +299,7 @@ def resolve_tracking(req: TrackingResolutionRequest):
 
 @app.get("/portal/configured-sources")
 def configured_portal_sources():
-    saved_geoms = _load_saved_geometries()
-    return {
-        camera_id: bool(os.getenv(env_name) or saved_geoms.get(camera_id, {}).get("source"))
-        for camera_id, env_name in PORTAL_SOURCE_ENV.items()
-    }
+    return {camera_id: bool(source) for camera_id, source in _portal_sources().items()}
 
 
 @app.post("/cameras/start")

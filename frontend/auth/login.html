@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#070b1f" />
+  <meta name="robots" content="noindex" />
+  <title>Entrar | VIZORA</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px;
+      font-family: Inter, "Segoe UI", system-ui, sans-serif; color: #e4edf5;
+      background: radial-gradient(circle at 18% 12%, rgba(34, 200, 245, .22) 0, transparent 42%),
+                  radial-gradient(circle at 85% 88%, rgba(139, 77, 255, .28) 0, transparent 45%), #070b1f; }
+    .login-card { width: 100%; max-width: 380px; padding: 32px 28px 26px; border-radius: 16px;
+      background: rgba(10, 14, 36, .92); border: 1px solid #262c5a; box-shadow: 0 24px 60px rgba(0, 0, 0, .45); }
+    .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 26px; }
+    .brand img { width: 52px; height: 52px; }
+    .brand strong { display: block; font-size: 22px; font-weight: 800; letter-spacing: 2px; }
+    .brand strong span { background: linear-gradient(135deg, #5b6cff, #8b4dff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .brand small { display: block; margin-top: 2px; font-size: 9px; letter-spacing: 1.2px; font-weight: 700; color: #78889b; }
+    h1 { margin: 0 0 4px; font-size: 18px; font-weight: 700; }
+    .subtitle { margin: 0 0 22px; font-size: 12px; color: #8a9bad; }
+    label { display: block; margin-bottom: 14px; font-size: 11px; font-weight: 600; color: #a9b8c7; }
+    input { display: block; width: 100%; margin-top: 6px; padding: 11px 12px; border-radius: 9px;
+      border: 1px solid #2a3166; background: #0d1230; color: #eef4fa; font-size: 16px; outline: none; }
+    input:focus { border-color: #5b8cff; box-shadow: 0 0 0 3px rgba(91, 108, 255, .22); }
+    button { width: 100%; margin-top: 6px; padding: 12px; border: 0; border-radius: 9px; cursor: pointer;
+      background: linear-gradient(135deg, #22c8f5, #5b6cff 55%, #8b4dff); color: #fff; font-size: 14px; font-weight: 700; }
+    button:hover { filter: brightness(1.07); }
+    button:focus-visible { outline: 2px solid #b9c4ff; outline-offset: 2px; }
+    .login-error { margin: 0 0 16px; padding: 10px 12px; border-radius: 8px; font-size: 12px;
+      background: rgba(239, 107, 90, .12); border: 1px solid rgba(239, 107, 90, .35); color: #ffb4a8; }
+    .foot { margin: 20px 0 0; font-size: 10px; color: #6d7f92; text-align: center; }
+  </style>
+</head>
+<body>
+  <main class="login-card">
+    <div class="brand">
+      <img src="/vizora-logo.png" alt="" />
+      <div><strong>VIZOR<span>A</span></strong><small>VISÃO INTELIGENTE DE AMBIENTES</small></div>
+    </div>
+    <h1>Entrar no painel</h1>
+    <p class="subtitle">Acesso restrito à equipe · UESB</p>
+    {{MESSAGE}}
+    <form method="post" action="/login" autocomplete="on">
+      <input type="hidden" name="next" value="{{NEXT}}" />
+      <label>Usuário<input name="usuario" autocomplete="username" autocapitalize="none" required autofocus /></label>
+      <label>Senha<input name="senha" type="password" autocomplete="current-password" required /></label>
+      <button type="submit">Entrar</button>
+    </form>
+    <p class="foot">O sistema conta passagens sem identificar pessoas.</p>
+  </main>
+</body>
+</html>

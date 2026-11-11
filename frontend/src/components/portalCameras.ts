@@ -56,16 +56,50 @@ export function savePortalCamera(cam: PortalCameraItem): PortalCameraItem[] {
   return next;
 }
 
+const API_URL = import.meta.env.VITE_API_URL ?? (typeof window === 'undefined' || ['localhost', '127.0.0.1'].includes(window.location.hostname) ? `http://${typeof window !== 'undefined' ? window.location.hostname : 'localhost'}:4000` : '');
+let backendCameras: PortalCameraItem[] = [];
+
+/** Portas fixas + câmeras extras cadastradas no backend; completa o local das portas com o do backend. */
+function mergeWithBackend(base: PortalCameraItem[]): PortalCameraItem[] {
+  const merged = base.map((cam) => {
+    const remote = backendCameras.find((b) => b.id === cam.id);
+    return remote && !cam.location ? { ...cam, location: remote.location } : cam;
+  });
+  backendCameras.forEach((remote) => {
+    if (!merged.some((cam) => cam.id === remote.id)) merged.push(remote);
+  });
+  return merged;
+}
+
 export function usePortalCamerasList(): PortalCameraItem[] {
-  const [list, setList] = useState<PortalCameraItem[]>(() => loadPortalCameras());
+  const [list, setList] = useState<PortalCameraItem[]>(() => mergeWithBackend(loadPortalCameras()));
 
   useEffect(() => {
+    let mounted = true;
     const handleUpdate = () => {
-      setList(loadPortalCameras());
+      setList(mergeWithBackend(loadPortalCameras()));
     };
+    const fetchBackend = async () => {
+      try {
+        const response = await fetch(`${API_URL}/api/cameras`);
+        if (!response.ok) return;
+        const data = await response.json();
+        if (!Array.isArray(data)) return;
+        backendCameras = data
+          .filter((c: any) => c && typeof c.id === 'string' && c.enabled !== false)
+          .map((c: any) => ({ id: c.id, name: c.name || c.id, location: c.location || undefined }));
+        if (mounted) handleUpdate();
+      } catch {
+        // backend indisponível: mantém a lista local
+      }
+    };
+    void fetchBackend();
+    const timer = window.setInterval(() => { void fetchBackend(); }, 30000);
     window.addEventListener(EVENT_NAME, handleUpdate);
     window.addEventListener('storage', handleUpdate);
     return () => {
+      mounted = false;
+      window.clearInterval(timer);
       window.removeEventListener(EVENT_NAME, handleUpdate);
       window.removeEventListener('storage', handleUpdate);
     };

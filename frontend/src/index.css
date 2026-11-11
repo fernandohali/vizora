@@ -425,3 +425,17 @@
   .gt-review-actions{align-items:flex-start}
   .gt-review-actions time{margin-top:4px}
 }
+
+.nav-logout{margin-top:auto;color:#8a9bad}.nav-logout:hover{color:#ffb4a8;background:#2a1a1f}
+
+/* Identidade visual VIZORA */
+:root{--vz-cyan:#22c8f5;--vz-blue:#5b6cff;--vz-purple:#8b4dff;--vz-grad:linear-gradient(135deg,#22c8f5,#5b6cff 55%,#8b4dff)}
+.brand-mark{background:url('/vizora-logo.png') no-repeat center/contain;box-shadow:none;border-radius:0}
+.brand-copy strong{letter-spacing:1.6px}
+.brand-copy strong span{background:linear-gradient(135deg,#5b6cff,#8b4dff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.nav-item.active{background:linear-gradient(90deg,rgba(34,200,245,.16),rgba(139,77,255,.12));color:#a9d9ff}
+.nav-item.active:before{background:var(--vz-grad)}
+.nav-item>i{background:var(--vz-purple);box-shadow:0 0 10px var(--vz-purple)}
+.button-primary,.btn-primary,.button-primary-action,.button-modal.button-start{background:var(--vz-grad);border-color:transparent;color:#fff}
+.button-primary:hover,.btn-primary:hover,.button-primary-action:hover,.button-modal.button-start:hover{filter:brightness(1.08)}
+.brand-copy small{letter-spacing:.55px;white-space:nowrap}

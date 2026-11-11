@@ -4,7 +4,7 @@ import { DEFAULT_GEOMETRY, PortalGeometryEditor, validateGeometry, type PortalGe
 import { PORTAL_CAMERAS, usePortalCamerasList } from './portalCameras';
 import './PortalMonitor.css';
 
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
+const AI_URL = import.meta.env.VITE_AI_URL ?? (['localhost', '127.0.0.1'].includes(window.location.hostname) ? `http://${window.location.hostname}:8000` : '/ai');
 const KEY_PREFIX = 'ueflux-portal-geometry-v1-';
 const INITIAL_CAMERA = PORTAL_CAMERAS[0].id;
 
@@ -42,6 +42,9 @@ export function PortalMonitor() {
   const [applied, setApplied] = useState<PortalGeometry>(() => storedGeometry(INITIAL_CAMERA));
   const portalList = usePortalCamerasList();
   const hasSource = Boolean(serverSources[cameraId]);
+  const cameraLocation = portalList.find(item => item.id === cameraId)?.location ?? '';
+  const cameraIp = cameraLocation.match(/\d{1,3}(?:\.\d{1,3}){3}/)?.[0];
+  const cameraChannel = cameraLocation.match(/canal\s*(\d+)/i)?.[1];
 
   const dirty = JSON.stringify(geometry) !== JSON.stringify(applied);
   const geometryError = validateGeometry(geometry);
@@ -209,7 +212,7 @@ export function PortalMonitor() {
         <div className="portal-runtime" role="status" aria-live="polite">
           <div className="portal-tech-row"><span>Estado</span><strong>{status?.status ?? 'stopped'}</strong><i>·</i><span>Velocidade</span><strong>{status?.fps ?? 0} fps</strong><i>·</i><span>Modelo</span><strong>{status?.model ? status.model.replace('_openvino_model', '') : 'yolo11n-seg'}</strong></div>
           <div className="portal-tech-row"><span>Execução</span><strong>{status?.inference_provider === 'DmlExecutionProvider' ? 'GPU · DirectML' : status?.inference_provider ?? 'aguardando'}</strong><i>·</i><span>Runtime</span><strong>{status?.appearance_provider ?? 'aguardando'}</strong><i>·</i><span>Vídeo</span><strong>{status?.decoder_acceleration ?? 'aguardando'}</strong><i>·</i><span>Resolução IA</span><strong>{status?.processing_resolution ?? 'aguardando'}</strong></div>
-          <div className="portal-network-row"><span className="portal-network-chip"><Video size={17} /> IP: <strong>10.8.113.210</strong></span><span className="portal-network-chip"><Layers size={17} /> Canal: <strong>{cameraId.endsWith('2') ? '2' : '1'}</strong></span><span className="portal-network-chip"><i className={hasSource ? 'portal-state-dot is-running' : 'portal-state-dot'} /> Câmera: <strong>{hasSource ? 'online' : 'offline'}</strong></span></div>
+          <div className="portal-network-row"><span className="portal-network-chip"><Video size={17} /> IP: <strong>{cameraIp ?? '—'}</strong></span>{cameraChannel && <span className="portal-network-chip"><Layers size={17} /> Canal: <strong>{cameraChannel}</strong></span>}<span className="portal-network-chip"><i className={hasSource ? 'portal-state-dot is-running' : 'portal-state-dot'} /> Câmera: <strong>{hasSource ? 'online' : 'offline'}</strong></span></div>
         </div>
         {status?.error && !error && <p className="portal-error" role="alert">{status.error}</p>}
         <p className="portal-help">As linhas são salvas neste navegador por câmera. Com o teste ativo, Aplicar atualiza a contagem imediatamente.</p>

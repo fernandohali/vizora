@@ -22,8 +22,8 @@ import {
 } from 'lucide-react';
 import './SavedPeople.css';
 
-const API_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:4000`;
-const AI_URL = import.meta.env.VITE_AI_URL ?? `http://${window.location.hostname}:8000`;
+const API_URL = import.meta.env.VITE_API_URL ?? (['localhost', '127.0.0.1'].includes(window.location.hostname) ? `http://${window.location.hostname}:4000` : '');
+const AI_URL = import.meta.env.VITE_AI_URL ?? (['localhost', '127.0.0.1'].includes(window.location.hostname) ? `http://${window.location.hostname}:8000` : '/ai');
 const LABELS_STORAGE_KEY = 'ueflux_person_labels_v1';
 const NOTES_STORAGE_KEY = 'ueflux_person_notes_v1';
 
@@ -864,7 +864,7 @@ export function SavedPeople({ cameras }: { cameras: CameraInfo[] }) {
               <h3>Curadoria de Falsos Positivos & Objetos</h3>
               <p>
                 Quando a câmera confunde um móvel, estrado, caixa ou sombra com uma pessoa,
-                o operador marca a detecção como objeto. O UEFlux IA inclui automaticamente
+                o operador marca a detecção como objeto. O VIZORA inclui automaticamente
                 essas imagens no dataset como <strong>Background Images (imagens sem anotação de pessoa)</strong>,
                 penalizando falsos positivos e ajustando a precisão da IA para o seu ambiente específico.
               </p>

@@ -380,7 +380,7 @@ export function DemoExperience({ cameras: _cameras, globalTracking: _globalTrack
 
               <p className="lead-text">
                 Em contadores convencionais, uma pessoa que passa por 3 câmeras seria registrada como 3 pessoas,
-                inflando artificialmente os números da feira. <strong>No UEFlux IA, o evento permanece com contagem 100% fidedigna.</strong>
+                inflando artificialmente os números da feira. <strong>No VIZORA, o evento permanece com contagem 100% fidedigna.</strong>
               </p>
 
               <div className="proof-point-card highlight">
