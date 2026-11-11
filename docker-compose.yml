@@ -69,7 +69,9 @@ services:
       CORS_ORIGINS: "http://localhost:3000,http://localhost:5173,http://10.8.113.82:3000"
       UEFLUX_TORCH_THREADS: "2"
       UEFLUX_INFERENCE_SIZE: "384"
-      UEFLUX_PERSON_MODEL: "/app/yolo11n-seg_openvino_model"
+      # Use the OpenVINO model already stored in ai-service/models. It is mounted
+      # into the container so the image build does not need to download weights.
+      UEFLUX_PERSON_MODEL: "${UEFLUX_PERSON_MODEL:-/app/models/yolo26s_openvino_model}"
       UEFLUX_OV_THREADS: "2"
       UEFLUX_ROUTES: "${UEFLUX_ROUTES:-cam-porta-1>cam-porta-2:2:120,cam-porta-2>cam-porta-3:2:120}"
       UEFLUX_MATCH_THRESHOLD: "${UEFLUX_MATCH_THRESHOLD:-0.48}"
