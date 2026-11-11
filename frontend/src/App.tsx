@@ -1,7 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
-import { PortalMonitor } from './components/PortalMonitor';
-import { GlobalTracking } from './components/GlobalTracking';
 import { EventHistory } from './components/EventHistory';
 import { SavedPeople } from './components/SavedPeople';
 import { CameraWall } from './components/CameraWall';
@@ -10,9 +8,11 @@ import { LiveEventMap } from './components/LiveEventMap';
 import { CrowdRadar } from './components/CrowdRadar';
 import { DemoExperience } from './components/DemoExperience';
 import { EventReplay } from './components/EventReplay';
+import { PortalMonitor } from './components/PortalMonitor';
+import { GlobalTracking } from './components/GlobalTracking';
 import { usePortalCamerasList } from './components/portalCameras';
 import {
-  Activity, ArrowDownLeft, ArrowUpRight, Camera, ChevronRight,
+  Activity, ArrowDownLeft, ArrowUpRight, Camera, ChevronRight, PanelLeftClose, PanelLeftOpen,
   Clock3, Download, Radio, RefreshCw, ShieldCheck,
   Signal, UserCheck, Users, Video, Wifi, WifiOff,
   Compass, AlertTriangle, Sparkles, History
@@ -76,6 +76,7 @@ function exportEvents(events: Event[]) {
 }
 
 function App() {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [stats, setStats] = useState<Stats>(initialStats);
   const [events, setEvents] = useState<Event[]>([]);
   const [cameras, setCameras] = useState<CameraInfo[]>([]);
@@ -201,7 +202,7 @@ function App() {
   const isDashboardView = !isCamerasView && !isEventsView && !isPeopleView && !isLiveMapView && !isCrowdRadarView && !isDemoExperienceView && !isReplayView;
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       <aside className="sidebar">
         <a className="brand" href="#painel" aria-label="UEFlux IA, início">
           <span className="brand-mark" aria-hidden="true" />
@@ -210,14 +211,24 @@ function App() {
             <small>MONITORAMENTO INTELIGENTE</small>
           </span>
         </a>
-        <div className="side-label">OPERAÇÃO</div>
+        <button
+          type="button"
+          className="sidebar-toggle"
+          onClick={() => setSidebarCollapsed(collapsed => !collapsed)}
+          aria-label={sidebarCollapsed ? 'Expandir menu lateral' : 'Recolher menu lateral'}
+          title={sidebarCollapsed ? 'Expandir menu' : 'Recolher menu'}
+        >
+          {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          <span>{sidebarCollapsed ? 'Expandir menu' : 'Recolher menu'}</span>
+        </button>
+        <div className="side-label">NAVEGAÇÃO</div>
         <nav className="side-nav" aria-label="Navegação operacional">
           <a
             className={`nav-item ${isDashboardView ? 'active' : ''}`}
             href="#painel"
           >
             <Activity size={18} />
-            <span>Painel geral</span>
+            <span>Painel de fluxo</span>
             {isDashboardView && <i />}
           </a>
           <a
@@ -225,7 +236,7 @@ function App() {
             href="#cameras"
           >
             <Video size={18} />
-            <span>Câmeras</span>
+            <span>Visão das câmeras</span>
             <span className="nav-count">{displayedOnlineCameras}</span>
             {isCamerasView && <i />}
           </a>
@@ -250,14 +261,14 @@ function App() {
           </a>
         </nav>
 
-        <div className="side-label" style={{ marginTop: '1.25rem' }}>CENTRO DE INTELIGÊNCIA</div>
+        <div className="side-label" style={{ marginTop: '1.25rem' }}>ANÁLISE DO EVENTO</div>
         <nav className="side-nav" aria-label="Inteligência espacial do evento">
           <a
             className={`nav-item ${isLiveMapView ? 'active' : ''}`}
             href="#mapa-vivo"
           >
             <Compass size={18} />
-            <span>Mapa Vivo 2D</span>
+            <span>Mapa 3D do evento</span>
             <span className="nav-tag-live">AO VIVO</span>
             {isLiveMapView && <i />}
           </a>
@@ -266,7 +277,7 @@ function App() {
             href="#radar-filas"
           >
             <AlertTriangle size={18} />
-            <span>Radar de Filas</span>
+            <span>Radar de Filas e Lotação</span>
             {isCrowdRadarView && <i />}
           </a>
           <a
@@ -274,7 +285,7 @@ function App() {
             href="#experiencia-ao-vivo"
           >
             <Sparkles size={18} />
-            <span>Experiência ao Vivo</span>
+            <span>Experiência ao Vivo com IA</span>
             <span className="nav-tag-demo">DEMO</span>
             {isDemoExperienceView && <i />}
           </a>
@@ -283,7 +294,7 @@ function App() {
             href="#replay"
           >
             <History size={18} />
-            <span>Replay do Evento</span>
+            <span>Replay inteligente</span>
             {isReplayView && <i />}
           </a>
         </nav>

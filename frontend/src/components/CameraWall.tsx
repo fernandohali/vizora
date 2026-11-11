@@ -428,7 +428,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                           {online ? (st?.running ? 'Monitorando' : 'Sinal ativo') : 'Offline'}
                         </span>
                         <span className="divider">·</span>
-                        <span className="updated">{st ? `${st.fps ?? 0} fps · atraso interno ${st.frame_age_ms ?? 0} ms · ${st.skipped_frames ?? 0} quadros ignorados` : '—'}</span>
+                        <span className="updated">{st ? `${st.fps ?? 0} fps · atraso interno ${st.frame_age_ms ?? 0} ms` : '—'}</span>
                       </div>
                     </div>
                   </article>

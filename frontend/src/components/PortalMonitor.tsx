@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Pencil, Play, RotateCcw, Square, Video, X } from 'lucide-react';
+import { Check, Pencil, Play, RotateCcw, Square, Video, X, Layers } from 'lucide-react';
 import { DEFAULT_GEOMETRY, PortalGeometryEditor, validateGeometry, type PortalGeometry } from './PortalGeometryEditor';
 import { PORTAL_CAMERAS, usePortalCamerasList } from './portalCameras';
 import './PortalMonitor.css';
@@ -29,22 +29,7 @@ const storedGeometry = (id: string): PortalGeometry => {
   return clone(DEFAULT_GEOMETRY);
 };
 
-const SOURCES_STORAGE_KEY = 'ueflux-portal-sources-v2';
-const DEFAULT_PORTAL_SOURCES: Record<string, string> = {
-  'cam-porta-1': 'rtsp://admin:admin@10.8.113.210:554/cam/realmonitor?channel=1&subtype=0',
-  'cam-porta-2': 'rtsp://admin:admin@10.8.113.210:554/cam/realmonitor?channel=2&subtype=0',
-};
-
 export function PortalMonitor() {
-  const [sources, setSources] = useState<Record<string, string>>(() => {
-    try {
-      const saved = window.localStorage.getItem(SOURCES_STORAGE_KEY);
-      const parsed = saved ? JSON.parse(saved) : {};
-      return { ...DEFAULT_PORTAL_SOURCES, ...parsed };
-    } catch {
-      return { ...DEFAULT_PORTAL_SOURCES };
-    }
-  });
   const [serverSources, setServerSources] = useState<Record<string, boolean>>({});
   const [cameraId, setCameraId] = useState<string>(INITIAL_CAMERA);
   const [activeId, setActiveId] = useState<string>(INITIAL_CAMERA);
@@ -56,8 +41,7 @@ export function PortalMonitor() {
   const [geometry, setGeometry] = useState<PortalGeometry>(() => storedGeometry(INITIAL_CAMERA));
   const [applied, setApplied] = useState<PortalGeometry>(() => storedGeometry(INITIAL_CAMERA));
   const portalList = usePortalCamerasList();
-  const source = sources[cameraId] ?? '';
-  const hasSource = Boolean(source.trim() || serverSources[cameraId]);
+  const hasSource = Boolean(serverSources[cameraId]);
 
   const dirty = JSON.stringify(geometry) !== JSON.stringify(applied);
   const geometryError = validateGeometry(geometry);
@@ -115,7 +99,7 @@ export function PortalMonitor() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          camera_id: cameraId, source: source.trim() || undefined, entry_line: geometry.entry_line,
+          camera_id: cameraId, entry_line: geometry.entry_line,
           confirmation_line: geometry.confirmation_line,
           entry_y: (geometry.entry_line[0][1] + geometry.entry_line[1][1]) / 2,
           confirm_y: (geometry.confirmation_line[0][1] + geometry.confirmation_line[1][1]) / 2,
@@ -218,21 +202,14 @@ export function PortalMonitor() {
           <div><small>Cruzaram aguardando confirmação</small><strong>{status?.crossed ?? 0}</strong></div>
         </div>
         <label>Câmera<select value={cameraId} onChange={e => switchCamera(e.target.value)} disabled={busy}>{portalList.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <div className="portal-camera-address"><span>{source ? 'Fonte preenchida nesta sessão' : serverSources[cameraId] ? 'RTSP configurado no servidor' : 'Fonte RTSP ainda não configurada'}</span></div>
-        <label>Fonte do vídeo <small>Opcional: deixe vazio para usar o canal configurado no servidor</small><input value={source} onChange={e => { const val = e.target.value; setSources(previous => { const next = { ...previous, [cameraId]: val }; try { window.localStorage.setItem(SOURCES_STORAGE_KEY, JSON.stringify(next)); } catch {} return next; }); }} placeholder="URL RTSP alternativa" disabled={running} autoComplete="off" /></label>
         <div className="portal-actions">
           <button type="button" onClick={() => void start()} disabled={running || busy || !hasSource || (editing && Boolean(geometryError))}><Play size={14} /> Iniciar teste</button>
           <button type="button" onClick={() => void stop()} disabled={!running || busy}><Square size={14} /> Parar</button>
         </div>
-        <div className="portal-runtime">
-          Estado: <strong>{status?.status ?? 'aguardando'}</strong>
-          <span>·</span> Velocidade: <strong>{status?.fps ?? 0} fps</strong>
-          <span>·</span> Modelo: <strong>{status?.model ? (status.model.includes('openvino') ? `${status.model.replace('_openvino_model', '')} · OpenVINO` : status.model) : 'YOLO11-seg'}</strong>
-          <span>·</span> Execução: <strong>{status?.inference_provider === 'DmlExecutionProvider' ? 'GPU · DirectML' : status?.inference_provider ?? 'aguardando'}</strong>
-          <span>·</span> IDs: <strong>{status?.appearance_provider ?? 'aguardando'}</strong>
-          <span>·</span> Vídeo: <strong>{status?.decoder_acceleration ?? 'aguardando'}</strong>
-          <span>·</span> Resolução IA: <strong>{status?.processing_resolution ?? 'aguardando'}</strong>
-          <span>·</span> Quadros: <strong>{status?.processed_frames ?? 0}</strong>
+        <div className="portal-runtime" role="status" aria-live="polite">
+          <div className="portal-tech-row"><span>Estado</span><strong>{status?.status ?? 'stopped'}</strong><i>·</i><span>Velocidade</span><strong>{status?.fps ?? 0} fps</strong><i>·</i><span>Modelo</span><strong>{status?.model ? status.model.replace('_openvino_model', '') : 'yolo11n-seg'}</strong></div>
+          <div className="portal-tech-row"><span>Execução</span><strong>{status?.inference_provider === 'DmlExecutionProvider' ? 'GPU · DirectML' : status?.inference_provider ?? 'aguardando'}</strong><i>·</i><span>Runtime</span><strong>{status?.appearance_provider ?? 'aguardando'}</strong><i>·</i><span>Vídeo</span><strong>{status?.decoder_acceleration ?? 'aguardando'}</strong><i>·</i><span>Resolução IA</span><strong>{status?.processing_resolution ?? 'aguardando'}</strong></div>
+          <div className="portal-network-row"><span className="portal-network-chip"><Video size={17} /> IP: <strong>10.8.113.210</strong></span><span className="portal-network-chip"><Layers size={17} /> Canal: <strong>{cameraId.endsWith('2') ? '2' : '1'}</strong></span><span className="portal-network-chip"><i className={hasSource ? 'portal-state-dot is-running' : 'portal-state-dot'} /> Câmera: <strong>{hasSource ? 'online' : 'offline'}</strong></span></div>
         </div>
         {status?.error && !error && <p className="portal-error" role="alert">{status.error}</p>}
         <p className="portal-help">As linhas são salvas neste navegador por câmera. Com o teste ativo, Aplicar atualiza a contagem imediatamente.</p>
