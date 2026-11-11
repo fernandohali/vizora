@@ -3,7 +3,7 @@
     "id": "cam-portao-principal",
     "name": "Portão Principal - Entrada Sul",
     "location": "Entrada Campus UESB",
-    "rtsp_url": "rtsp://admin:senha123@192.168.1.100:554/stream1",
+    "rtsp_url": "rtsp://USUARIO:SENHA@IP_DA_CAMERA:554/stream1",
     "enabled": true,
     "fps_limit": 15,
     "counting_line": {
@@ -18,7 +18,7 @@
     "id": "cam-auditorio-central",
     "name": "Auditório Central - Acesso 01",
     "location": "Módulo IV - Auditório",
-    "rtsp_url": "rtsp://admin:senha123@192.168.1.101:554/stream1",
+    "rtsp_url": "rtsp://USUARIO:SENHA@IP_DA_CAMERA:554/stream1",
     "enabled": false,
     "fps_limit": 15,
     "counting_line": {

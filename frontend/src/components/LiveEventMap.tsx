@@ -98,15 +98,15 @@ const STORAGE_KEY_CAMERAS = 'ueflux_fentec2026_cameras_v4';
 const DEFAULT_PHYSICAL_SOURCES: Record<string, { label: string; sourceUrl: string }> = {
   'cam-porta-1': {
     label: 'Worker IA #1 (cam-porta-1)',
-    sourceUrl: 'rtsp://admin:admin@10.8.113.210:554/cam/realmonitor?channel=1&subtype=0',
+    sourceUrl: '', // fonte definida no servidor (.env: PORTA_N_RTSP_URL),
   },
   'cam-porta-2': {
     label: 'Worker IA #2 (cam-porta-2)',
-    sourceUrl: 'rtsp://admin:admin@10.8.113.210:554/cam/realmonitor?channel=2&subtype=0',
+    sourceUrl: '', // fonte definida no servidor (.env: PORTA_N_RTSP_URL),
   },
   'cam-porta-3': {
     label: 'Worker IA #3 (cam-porta-3)',
-    sourceUrl: 'rtsp://admin:admin@10.8.113.210:554/cam/realmonitor?channel=3&subtype=0',
+    sourceUrl: '', // fonte definida no servidor (.env: PORTA_N_RTSP_URL),
   },
 };
 

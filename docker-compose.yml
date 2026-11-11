@@ -44,7 +44,7 @@ services:
       PORT: 4000
       DATABASE_URL: "postgresql://postgres:postgrespassword@postgres:5432/ueflux_db?schema=public"
       AI_SERVICE_URL: "http://ai-service:8000"
-      CORS_ORIGINS: "http://localhost:3000,http://localhost:5173,http://10.8.113.82:3000"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}"
       SNAPSHOTS_DIR: "/app/snapshots"
       GLOBAL_ID_RETENTION_HOURS: "${GLOBAL_ID_RETENTION_HOURS:-24}"
     volumes:
@@ -66,7 +66,7 @@ services:
     environment:
       NODE_BACKEND_URL: "http://backend:4000/api/events"
       SNAPSHOTS_DIR: "/app/data/snapshots"
-      CORS_ORIGINS: "http://localhost:3000,http://localhost:5173,http://10.8.113.82:3000"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}"
       UEFLUX_TORCH_THREADS: "2"
       UEFLUX_INFERENCE_SIZE: "384"
       # Use the OpenVINO model already stored in ai-service/models. It is mounted

@@ -23,12 +23,12 @@ webrtcLocalUDPAddress: :8189
 paths:
   # Câmera 1 - Portão Principal
   cam-portao-principal:
-    source: rtsp://admin:senha123@192.168.1.100:554/stream1
+    source: rtsp://USUARIO:SENHA@IP_DA_CAMERA:554/stream1
     sourceOnDemand: yes
 
   # Câmera 2 - Auditório Central
   cam-auditorio:
-    source: rtsp://admin:senha123@192.168.1.101:554/stream1
+    source: rtsp://USUARIO:SENHA@IP_DA_CAMERA:554/stream1
     sourceOnDemand: yes
 
   # Modo fallback / teste simulado por arquivo de vídeo ou webcam local
