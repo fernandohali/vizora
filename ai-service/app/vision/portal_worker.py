@@ -2,6 +2,7 @@
 import threading
 import time
 import os
+import socket
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +47,13 @@ class LatestFrameCapture:
         parsed = urlparse(url)
         self.file_source = parsed.scheme == 'file'
         capture_url = unquote(parsed.path) if self.file_source else url
+        if parsed.scheme == "rtsp" and parsed.hostname:
+            # Teste rapido da porta: o OpenCV abre um fluxo por vez (trava global),
+            # entao uma camera desligada nao pode segurar a abertura das outras.
+            try:
+                socket.create_connection((parsed.hostname, parsed.port or 554), timeout=2).close()
+            except OSError:
+                raise RuntimeError("Câmera fora da rede (porta RTSP sem resposta)")
         self.acceleration = "software"
         self.capture = None
         if os.name == "nt" and hasattr(cv2, "VIDEO_ACCELERATION_D3D11"):
@@ -131,8 +139,14 @@ def is_inside(point, polygon):
 class PortalWorker:
     def __init__(self, camera_id, source, backend_url, model="yolo11n-seg.pt",
                  confidence=0.25, roi=None, entry_y=0.78, confirm_y=0.71,
-                 entry_line=None, confirmation_line=None, global_tracker=None):
+                 entry_line=None, confirmation_line=None, global_tracker=None,
+                 counting=True, overlay=True):
         self.camera_id = camera_id
+        # counting: conta entradas/saidas, gera eventos, fotos e IDs globais.
+        # overlay: desenha caixas, IDs e placar no video.
+        # Os dois desligados = so transmite o video, sem rodar a IA.
+        self.counting = bool(counting)
+        self.overlay = bool(overlay)
         self.source = source
         self.backend_url = backend_url
         configured_model = os.getenv("UEFLUX_PERSON_MODEL")
@@ -267,7 +281,23 @@ class PortalWorker:
                 "raw_detections": self.raw_detections,
                 "filtered_detections": self.filtered_detections,
                 "appearance_provider": self.appearance_provider,
-                "processing_ms": self.processing_ms}
+                "processing_ms": self.processing_ms,
+                "counting": self.counting, "overlay": self.overlay}
+
+    def options(self):
+        return {"counting": self.counting, "overlay": self.overlay}
+
+    def update_options(self, counting=None, overlay=None):
+        with self.geometry_lock:
+            if counting is not None:
+                self.counting = bool(counting)
+                if not self.counting:
+                    self.pending_passages.clear()
+            if overlay is not None:
+                self.overlay = bool(overlay)
+        if not self.counting and self.global_tracker is not None:
+            self.global_tracker.set_visible(self.camera_id, [])
+        return self.options()
 
     def geometry(self):
         return {
@@ -437,6 +467,21 @@ class PortalWorker:
                     )
                 height, width = img.shape[:2]
                 self.processing_resolution = f"{width}x{height}"
+                if not self.counting and not self.overlay:
+                    ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+                    self.frame_age_ms = max(0, (time.monotonic() - frame_at) * 1000)
+                    if ok:
+                        self.processing_ms = round((time.perf_counter() - processing_started) * 1000, 1)
+                        self.raw_detections = self.filtered_detections = 0
+                        with self.lock:
+                            self.frame = jpg.tobytes()
+                            self.frame_image = img.copy()
+                            self.frame_high_quality = None
+                            self.frame_high_index = -1
+                            self.frame_index += 1
+                            self.frame_times.append(time.monotonic())
+                            self.people_visible = 0
+                    continue
                 result = model(img, classes=[0], conf=max(0.32, self.confidence),
                                imgsz=self.inference_size, verbose=False)[0]
                 self.model_speed = {
@@ -567,7 +612,7 @@ class PortalWorker:
                             not has_face
                             or (now_mono - self.last_snapshot_time.get(tracker_id, 0) > 4.0)
                         )
-                        if should_try_face and (
+                        if self.counting and should_try_face and (
                                 now_mono - self.last_snapshot_time.get(tracker_id, 0) > self.face_detection_interval):
                             self.last_snapshot_time[tracker_id] = now_mono
                             detected_url, detected_fvec, detected_ok = self._save_face_snapshot(
@@ -583,7 +628,7 @@ class PortalWorker:
                         is_moving_human = (len(dq) >= 4 and displacement >= 0.025) or inside or approaching
                         allow_new_id = bool(has_face or is_moving_human)
 
-                        if self.encoder is not None and self.global_tracker is not None and (
+                        if self.counting and self.encoder is not None and self.global_tracker is not None and (
                             tracker_id not in self.global_ids
                             or now_mono - self.last_encoded.get(tracker_id, 0) > 2.5
                         ):
@@ -620,7 +665,7 @@ class PortalWorker:
                             'time': now_mono
                         }
 
-                        if global_id and tracker_id in self.pending_passages:
+                        if self.counting and global_id and tracker_id in self.pending_passages:
                             for event_type in self.pending_passages.pop(tracker_id):
                                 if self.global_tracker.passage(global_id, self.camera_id, event_type):
                                     if event_type == 'ENTRY':
@@ -633,7 +678,7 @@ class PortalWorker:
                         counted = gate.update(tracker_id, foot, self.frame_index)
                         reverse_counted = reverse_gate.update(tracker_id, foot, self.frame_index)
 
-                        if counted:
+                        if counted and self.counting:
                             # Ao cruzar a linha, força a criação/associação de ID caso ainda não tenha
                             if not global_id and self.encoder is not None and self.global_tracker is not None:
                                 vec = self.encoder.encode(raw_img, box, mask=mask)
@@ -662,7 +707,7 @@ class PortalWorker:
                                     (snap_crossing if ok_face else None) or self.person_snapshots.get(global_id) or self.person_snapshots.get(tracker_id)
                                 ))
 
-                        if reverse_counted:
+                        if reverse_counted and self.counting:
                             if not global_id and self.encoder is not None and self.global_tracker is not None:
                                 vec = self.encoder.encode(raw_img, box, mask=mask)
                                 global_id = self.global_tracker.observe(
@@ -713,7 +758,7 @@ class PortalWorker:
                         feet_to_draw.append(((int(foot[0] * width), int(foot[1] * height)), foot_color))
 
                     if self.global_tracker is not None:
-                        self.global_tracker.set_visible(self.camera_id, visible_non_static_tids)
+                        self.global_tracker.set_visible(self.camera_id, visible_non_static_tids if self.counting else [])
 
                     gate.expire(self.frame_index)
                     reverse_gate.expire(self.frame_index)
@@ -731,7 +776,7 @@ class PortalWorker:
                         self._publish_event(t_id, ev_type, g_id)
 
                 # Filtra tracked para desenhar apenas trilhas ativas não-estáticas
-                if len(tracked) > 0 and len(active_ids) > 0:
+                if self.overlay and len(tracked) > 0 and len(active_ids) > 0:
                     draw_mask = np.array([int(tid) in active_ids for tid in tracked.tracker_id])
                     tracked_to_draw = tracked[draw_mask]
                     if len(tracked_to_draw) > 0:
@@ -746,12 +791,16 @@ class PortalWorker:
                             cv2.circle(img, pt, 4, col, -1)
                             cv2.circle(img, pt, 5, (20, 20, 20), 1)
 
-                cv2.rectangle(img, (8, 8), (420, 74), (8, 17, 27), -1)
-                cv2.putText(img, f"PASSAGENS: {self.entries + self.exits}  ENTRADAS: {self.entries}  SAIDAS: {self.exits}", (17, 34),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.52, (90, 220, 170), 2)
-                model_label = "SEGMENTACAO YOLO11" if "seg" in self.model_name.lower() else "DETECCAO YOLO11"
-                cv2.putText(img, f"{model_label}  |  DETECTADAS: {len(active_ids)}", (17, 58),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 233, 238), 1)
+                if self.overlay:
+                    cv2.rectangle(img, (8, 8), (420, 74), (8, 17, 27), -1)
+                    if self.counting:
+                        header = f"PASSAGENS: {self.entries + self.exits}  ENTRADAS: {self.entries}  SAIDAS: {self.exits}"
+                    else:
+                        header = "CONTAGEM DESLIGADA"
+                    cv2.putText(img, header, (17, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (90, 220, 170), 2)
+                    model_label = "SEGMENTACAO YOLO11" if "seg" in self.model_name.lower() else "DETECCAO YOLO11"
+                    cv2.putText(img, f"{model_label}  |  DETECTADAS: {len(active_ids)}", (17, 58),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 233, 238), 1)
                 ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
                 self.frame_age_ms = max(0, (time.monotonic() - frame_at) * 1000)
                 if ok:

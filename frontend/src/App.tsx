@@ -317,7 +317,7 @@ function App() {
         {/* VIEW 1: CÂMERAS - Sem o painel de fluxo, apenas as câmeras */}
         {isCamerasView && (
           <div className="content-wrap" id="cameras">
-            <CameraWall cameras={cameraList} />
+            <CameraWall cameras={cameraList} sidebarCollapsed={sidebarCollapsed} />
             <footer className="page-footer">
               <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>

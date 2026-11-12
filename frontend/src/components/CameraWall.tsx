@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   ArrowDownLeft,
@@ -43,7 +44,12 @@ type CamStatus = {
   fps?: number;
   frame_age_ms?: number;
   skipped_frames?: number;
+  counting?: boolean;
+  overlay?: boolean;
 };
+
+type CameraOptions = { counting: boolean; overlay: boolean };
+const DEFAULT_OPTIONS: CameraOptions = { counting: true, overlay: true };
 
 function formatTime(value: string) {
   const date = new Date(value);
@@ -178,7 +184,7 @@ function EditCameraModal({
   );
 }
 
-export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
+export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[]; sidebarCollapsed: boolean }) {
   const [camStatus, setCamStatus] = useState<Record<string, CamStatus>>({});
   const [globalStats, setGlobalStats] = useState<{ totalEntries: number; totalExits: number; estimatedOccupancy?: number } | null>(null);
   const [tracking, setTracking] = useState<{ unique_people: number; estimated_occupancy: number; duplicates_avoided: number; uncertain_associations: unknown[] } | null>(null);
@@ -188,6 +194,8 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
   const [detailExpanded, setDetailExpanded] = useState(false);
   const [editingCam, setEditingCam] = useState<CameraInfo | null>(null);
   const [viewMode, setViewMode] = useState<'wall' | 'portal'>('wall');
+  const [cameraOptions, setCameraOptions] = useState<Record<string, CameraOptions>>({});
+  const [savingOption, setSavingOption] = useState<string | null>(null);
 
   const portalList = usePortalCamerasList();
 
@@ -229,6 +237,12 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
         }
       });
       setCamStatus(next);
+      try {
+        const optionsResponse = await fetch(`${AI_URL}/portal/options`, { signal: AbortSignal.timeout(3000) });
+        if (optionsResponse.ok) setCameraOptions(await optionsResponse.json());
+      } catch {
+        // mantém as opções conhecidas
+      }
       const [statsResult, trackingResult] = await Promise.allSettled([
         fetch(`${API_URL}/api/stats/realtime`).then(response => response.ok ? response.json() : null),
         fetch(`${AI_URL}/tracking`).then(response => response.ok ? response.json() : null),
@@ -238,7 +252,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
       setPlaying((prev) => {
         const updated = new Set(prev);
         Object.entries(next).forEach(([id, s]) => {
-          if (s.running) updated.add(id);
+          if (s.running && s.status === 'processing') updated.add(id);
         });
         return updated;
       });
@@ -258,7 +272,8 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (editingCam) setEditingCam(null);
+        if (detailExpanded) setDetailExpanded(false);
+        else if (editingCam) setEditingCam(null);
         else if (activeId) setActiveId(null);
       }
     };
@@ -266,10 +281,43 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
       window.addEventListener('keydown', handleKeyDown);
       return () => window.removeEventListener('keydown', handleKeyDown);
     }
-  }, [activeId, editingCam]);
+  }, [activeId, detailExpanded, editingCam]);
 
-  const streamFor = (id: string, highQuality = false) => `${AI_URL}/portal/${encodeURIComponent(id)}/stream${highQuality ? '?quality=99' : ''}`;
+  const optionsFor = (id: string): CameraOptions => {
+    const st = camStatus[id];
+    if (st && typeof st.counting === 'boolean' && typeof st.overlay === 'boolean') {
+      return { counting: st.counting, overlay: st.overlay };
+    }
+    return cameraOptions[id] ?? DEFAULT_OPTIONS;
+  };
+
+  const setOption = async (id: string, key: keyof CameraOptions, value: boolean) => {
+    setSavingOption(`${id}:${key}`);
+    try {
+      const response = await fetch(`${AI_URL}/portal/${encodeURIComponent(id)}/options`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ [key]: value }),
+      });
+      if (response.ok) {
+        const saved = await response.json();
+        const options = { counting: Boolean(saved.counting), overlay: Boolean(saved.overlay) };
+        setCameraOptions((prev) => ({ ...prev, [id]: options }));
+        setCamStatus((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], ...options } } : prev));
+      }
+    } catch (err) {
+      console.warn('Erro ao salvar opção da câmera:', err);
+    } finally {
+      setSavingOption(null);
+    }
+  };
+
+  // Mosaico: miniatura leve (640px, 12 fps) para nao disputar banda pelo tunel.
+  // Ampliada: resolucao original da camera, todos os quadros.
+  const streamFor = (id: string, highQuality = false) =>
+    `${AI_URL}/portal/${encodeURIComponent(id)}/stream${highQuality ? '?quality=95' : '?width=640&quality=80&fps=12'}`;
   const statusFor = (id: string) => camStatus[id];
+  const isLive = (st?: CamStatus) => Boolean(st?.running && st.status === 'processing');
 
   const togglePlay = async (id: string) => {
     if (playing.has(id)) {
@@ -298,7 +346,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
 
   const activeCam = useMemo(() => visibleCameras.find((c) => c.id === activeId), [visibleCameras, activeId]);
   const activeStatus = activeId ? camStatus[activeId] : undefined;
-  const isDetailLive = Boolean(activeId && activeStatus?.running && playing.has(activeId));
+  const isDetailLive = Boolean(activeId && isLive(activeStatus) && playing.has(activeId));
 
   return (
     <section className="camera-wall-container">
@@ -352,7 +400,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
             ) : (
               visibleCameras.map((cam) => {
                 const st = statusFor(cam.id);
-                const online = st?.running ?? cam.status === 'ONLINE';
+                const online = st ? isLive(st) : cam.status === 'ONLINE';
                 const isPlaying = playing.has(cam.id);
                 return (
                   <article key={cam.id} className={`camera-tile ${online ? 'online' : 'offline'} ${isPlaying ? 'playing' : ''}`}>
@@ -382,7 +430,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                       </div>
                     </div>
                     <div className="camera-preview">
-                      {isPlaying && st?.running ? (
+                      {isPlaying && isLive(st) ? (
                         <div className="camera-live">
                           <img
                             src={streamFor(cam.id)}
@@ -398,8 +446,14 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                               <span className="value">{st?.people_visible ?? 0}</span>
                             </div>
                             <div className="overlay-right">
-                              <span className="label">Entradas</span>
-                              <span className="value">{st?.entries ?? 0}</span>
+                              {optionsFor(cam.id).counting ? (
+                                <>
+                                  <span className="label">Entradas</span>
+                                  <span className="value">{st?.entries ?? 0}</span>
+                                </>
+                              ) : (
+                                <span className="label">Sem contagem</span>
+                              )}
                             </div>
                           </div>
                           <div className="camera-time">{formatTime(new Date().toISOString())}</div>
@@ -425,7 +479,7 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                       <div className="cam-loc">{cam.location || 'Sem localiza\u00e7\u00e3o'}</div>
                       <div className="cam-status">
                         <span className={`status-text ${online ? 'online' : 'offline'}`}>
-                          {online ? (st?.running ? 'Monitorando' : 'Sinal ativo') : 'Offline'}
+                          {online ? 'Monitorando' : (st?.running ? 'Sem sinal · tentando reconectar' : 'Offline')}
                         </span>
                         <span className="divider">·</span>
                         <span className="updated">{st ? `${st.fps ?? 0} fps · atraso interno ${st.frame_age_ms ?? 0} ms` : '—'}</span>
@@ -439,8 +493,8 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
         </>
       )}
 
-      {activeId && (
-        <div className="camera-detail-overlay" onClick={() => setActiveId(null)}>
+      {activeId && createPortal(
+        <div className={'camera-detail-overlay ' + (sidebarCollapsed ? 'sidebar-collapsed ' : '') + (detailExpanded ? 'fullscreen' : '')} onClick={() => setActiveId(null)}>
           <div className={`camera-detail-panel ${detailExpanded ? 'expanded' : ''}`} onClick={(e) => e.stopPropagation()}>
             <div className="detail-header">
               <div className="detail-title-group">
@@ -513,6 +567,11 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                     <span className="placeholder-text">Clique para iniciar o sinal de vídeo ao vivo</span>
                   </div>
                 )}
+                {detailExpanded && (
+                  <button className="fullscreen-exit" type="button" onClick={() => setDetailExpanded(false)} aria-label="Sair da tela cheia" title="Sair da tela cheia (Esc)">
+                    <Minimize2 size={18} />
+                  </button>
+                )}
               </div>
 
               <div className="detail-metrics">
@@ -548,6 +607,33 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
                 </div>
               </div>
 
+              <div className="detail-options">
+                {([
+                  ['counting', 'Contar pessoas', 'Registra entradas, saídas, fotos e IDs desta câmera.'],
+                  ['overlay', 'Marcar no vídeo', 'Desenha caixas, IDs e placar sobre a imagem.'],
+                ] as const).map(([key, label, hint]) => {
+                  const checked = optionsFor(activeId)[key];
+                  return (
+                    <label key={key} className={`option-switch ${checked ? 'on' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={savingOption === `${activeId}:${key}`}
+                        onChange={(e) => void setOption(activeId, key, e.target.checked)}
+                      />
+                      <span className="option-track" aria-hidden="true"><i /></span>
+                      <span className="option-copy">
+                        <strong>{label}</strong>
+                        <small>{hint}</small>
+                      </span>
+                    </label>
+                  );
+                })}
+                {!optionsFor(activeId).counting && !optionsFor(activeId).overlay && (
+                  <p className="option-note">Só vídeo: a IA fica desligada nesta câmera.</p>
+                )}
+              </div>
+
               <div className="detail-actions">
                 <button
                   className={`button-modal ${isDetailLive ? 'button-stop' : 'button-start'}`}
@@ -572,7 +658,8 @@ export function CameraWall({ cameras }: { cameras: CameraInfo[] }) {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {editingCam && (

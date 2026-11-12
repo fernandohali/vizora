@@ -75,7 +75,8 @@ def _save_camera_geometry(
         current = _load_saved_geometries()
         prev = current.get(camera_id, {})
         resolved_source = source if source else prev.get("source")
-        entry_data = {"entry_line": entry_line, "confirmation_line": confirmation_line}
+        entry_data = {k: v for k, v in prev.items() if k not in ("entry_line", "confirmation_line", "source")}
+        entry_data.update(entry_line=entry_line, confirmation_line=confirmation_line)
         if resolved_source:
             entry_data["source"] = resolved_source
         current[camera_id] = entry_data
@@ -84,6 +85,29 @@ def _save_camera_geometry(
         path.write_text(json.dumps(current, indent=2), encoding="utf-8")
     except Exception:
         pass
+
+
+def _camera_options(camera_id: str) -> Dict[str, bool]:
+    saved = _load_saved_geometries().get(camera_id, {})
+    return {"counting": bool(saved.get("counting", True)), "overlay": bool(saved.get("overlay", True))}
+
+
+def _save_camera_options(camera_id: str, options: Dict[str, bool]) -> None:
+    path = _geometry_store_path()
+    data = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    entry = data.get(camera_id) or dict(DEFAULT_CAMERA_GEOMETRIES.get(camera_id, {}))
+    if "entry_line" not in entry:
+        entry["entry_line"] = [[DEFAULT_ENTRY[0][0], 0.78], [DEFAULT_ENTRY[1][0], 0.78]]
+        entry["confirmation_line"] = [[DEFAULT_CONFIRM[0][0], 0.71], [DEFAULT_CONFIRM[1][0], 0.71]]
+    entry.update(options)
+    data[camera_id] = entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def _portal_sources() -> Dict[str, str]:
@@ -116,10 +140,87 @@ def auto_start_configured_portals():
             entry_line=entry_line,
             confirmation_line=confirmation_line,
             global_tracker=global_tracker,
+            **_camera_options(cam_id),
         )
         portal_workers[cam_id] = worker
         worker.start()
 
+
+
+# ------------------------------------------------------------------
+# Descoberta automatica: cameras listadas em cameras_auto.json entram
+# sozinhas quando aparecem na rede (sem editar .env nem reiniciar).
+# ------------------------------------------------------------------
+from app.vision.camera_discovery import CameraDiscovery  # noqa: E402
+
+camera_discovery: Optional[CameraDiscovery] = None
+
+
+def _start_discovered_camera(cam: dict, source: str) -> None:
+    cam_id = cam["id"]
+    geom = _load_saved_geometries().get(cam_id, {})
+    entry_line = geom.get("entry_line") or [[DEFAULT_ENTRY[0][0], 0.78], [DEFAULT_ENTRY[1][0], 0.78]]
+    confirmation_line = geom.get("confirmation_line") or [[DEFAULT_CONFIRM[0][0], 0.71], [DEFAULT_CONFIRM[1][0], 0.71]]
+    _save_camera_geometry(cam_id, entry_line, confirmation_line, source=source)
+    old = portal_workers.get(cam_id)
+    if old:
+        old.stop()
+    worker = PortalWorker(
+        camera_id=cam_id,
+        source=source,
+        backend_url=os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events"),
+        model="yolo11n-seg.pt",
+        confidence=0.20,
+        entry_line=entry_line,
+        confirmation_line=confirmation_line,
+        global_tracker=global_tracker,
+        **_camera_options(cam_id),
+    )
+    portal_workers[cam_id] = worker
+    worker.start()
+    # Mantem o cadastro do painel em dia (sem gravar a senha no banco).
+    try:
+        import urllib.request
+        backend = os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events").rsplit("/api/", 1)[0]
+        payload = json.dumps({
+            "id": cam_id,
+            "name": cam.get("name") or cam_id,
+            "location": cam.get("location") or f"VLAN CPDS - {cam['ip']}",
+            "rtspUrl": "",
+            "enabled": True,
+        }).encode()
+        req = urllib.request.Request(f"{backend}/api/cameras", data=payload, headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=5).close()
+    except Exception:
+        pass
+
+
+def _worker_state(cam_id: str) -> Optional[str]:
+    worker = portal_workers.get(cam_id)
+    if not worker or not worker.is_running:
+        return None
+    return worker.status
+
+
+@app.on_event("startup")
+def start_camera_discovery():
+    global camera_discovery
+    if os.getenv("UEFLUX_CAMERA_DISCOVERY", "1") in ("0", "false", "no"):
+        return
+    camera_discovery = CameraDiscovery(
+        current_source=lambda cam_id: _portal_sources().get(cam_id, ""),
+        worker_state=_worker_state,
+        on_found=_start_discovered_camera,
+        interval=float(os.getenv("UEFLUX_DISCOVERY_INTERVAL", "20")),
+    )
+    camera_discovery.start()
+
+
+@app.get("/portal/discovery")
+def camera_discovery_status():
+    if not camera_discovery:
+        return {"enabled": False, "cameras": {}}
+    return {"enabled": True, "cameras": camera_discovery.status}
 
 class CameraStartRequest(BaseModel):
     camera_id: str
@@ -372,6 +473,7 @@ def portal_start(req: PortalRequest):
         entry_line=resolved_entry,
         confirmation_line=resolved_confirm,
         global_tracker=global_tracker,
+        **_camera_options(req.camera_id),
     )
     portal_workers[req.camera_id] = worker
     worker.start()
@@ -389,6 +491,31 @@ def update_portal_geometry(camera_id: str, req: PortalGeometryRequest):
             "entries": worker.entries, "message": "Geometria aplicada sem reiniciar a câmera"}
 
 
+class CameraOptionsRequest(BaseModel):
+    counting: Optional[bool] = None
+    overlay: Optional[bool] = None
+
+
+@app.get("/portal/options")
+def portal_options_all():
+    saved = _load_saved_geometries()
+    return {cam_id: _camera_options(cam_id) for cam_id in saved}
+
+
+@app.post("/portal/{camera_id}/options")
+def portal_options_update(camera_id: str, req: CameraOptionsRequest):
+    options = _camera_options(camera_id)
+    if req.counting is not None:
+        options["counting"] = req.counting
+    if req.overlay is not None:
+        options["overlay"] = req.overlay
+    _save_camera_options(camera_id, options)
+    worker = portal_workers.get(camera_id)
+    if worker:
+        worker.update_options(**options)
+    return {"camera_id": camera_id, **options}
+
+
 @app.get("/portal/{camera_id}/status")
 def portal_status(camera_id: str):
     worker = portal_workers.get(camera_id)
@@ -397,20 +524,91 @@ def portal_status(camera_id: str):
     return worker.metrics()
 
 
+_PLACEHOLDERS: Dict[str, bytes] = {}
+
+
+def _encoded_variant(worker, width: int, quality: int):
+    """Quadro atual na largura/qualidade pedidas; cacheado por quadro para
+    que varios espectadores da mesma variante nao recodifiquem."""
+    if width <= 0 and quality >= 95:
+        return worker.snapshot(quality)
+    with worker.lock:
+        img = worker.frame_image
+        index = worker.frame_index
+    if img is None:
+        return None, index
+    cache = worker.__dict__.setdefault("_stream_variants", {})
+    key = (width, quality)
+    hit = cache.get(key)
+    if hit and hit[0] == index:
+        return hit[1], index
+    import cv2
+    h, w = img.shape[:2]
+    if width and w > width:
+        img = cv2.resize(img, (width, round(h * width / w)), interpolation=cv2.INTER_AREA)
+    ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if not ok:
+        return None, index
+    data = jpg.tobytes()
+    cache[key] = (index, data)
+    return data, index
+
+
+def _placeholder_jpeg(status: str) -> bytes:
+    cached = _PLACEHOLDERS.get(status)
+    if cached:
+        return cached
+    import cv2
+    import numpy as np
+    img = np.full((360, 640, 3), (27, 17, 8), dtype=np.uint8)
+    label = {"connecting": "CONECTANDO...", "reconnecting": "RECONECTANDO..."}.get(status, "SEM SINAL")
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    (tw, _), _ = cv2.getTextSize(label, font, 1.0, 2)
+    cv2.putText(img, label, ((640 - tw) // 2, 175), font, 1.0, (130, 145, 164), 2, cv2.LINE_AA)
+    sub_label = "Aguardando a camera responder"
+    (sw, _), _ = cv2.getTextSize(sub_label, font, 0.5, 1)
+    cv2.putText(img, sub_label, ((640 - sw) // 2, 210), font, 0.5, (100, 112, 128), 1, cv2.LINE_AA)
+    ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    data = jpg.tobytes() if ok else b""
+    _PLACEHOLDERS[status] = data
+    return data
+
+
 @app.get("/portal/{camera_id}/stream")
-def portal_stream(camera_id: str, quality: int = Query(default=95, ge=70, le=100)):
+def portal_stream(
+    camera_id: str,
+    quality: int = Query(default=95, ge=50, le=100),
+    width: int = Query(default=0, ge=0, le=3840),
+    fps: float = Query(default=0, ge=0, le=60),
+):
+    """MJPEG ao vivo. width>0 reduz a largura (miniaturas), fps>0 limita a taxa;
+    sem parametros entrega a resolucao original da camera."""
     worker = portal_workers.get(camera_id)
     if not worker:
         raise HTTPException(404, "Câmera não iniciada")
+    min_interval = 1.0 / fps if fps else 0.0
+
     def frames():
+        # Sem sinal: manda uma imagem "SEM SINAL" na hora e a cada 2 s.
+        # Assim o proxy/Cloudflare recebe bytes (sem 524) e a conexao
+        # fechada pelo navegador e detectada (sem threads presas).
         last_index = -1
+        last_sent = 0.0
         while worker.is_running:
-            frame, index = worker.snapshot(quality)
-            if frame is not None and index != last_index:
+            live = worker.status == "processing"
+            if live and min_interval and time.monotonic() - last_sent < min_interval:
+                time.sleep(min(.02, min_interval / 2))
+                continue
+            frame, index = _encoded_variant(worker, width, quality)
+            if live and frame is not None and index != last_index:
                 last_index = index
+                last_sent = time.monotonic()
                 yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"
+            elif not live and time.monotonic() - last_sent > 2.0:
+                last_sent = time.monotonic()
+                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + _placeholder_jpeg(worker.status) + b"\r\n"
             else:
-                time.sleep(.08)
+                time.sleep(.015)
     return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame",
                              headers={"Cache-Control": "no-store"})
 
