@@ -18,7 +18,10 @@ export default defineConfig({
   server: {
     // Polling keeps hot reload reliable when the source is bind-mounted into Docker on Windows.
     watch: { usePolling: true },
-    allowedHosts: ['.trycloudflare.com'],
+    // Domínios pelos quais o painel pode ser acessado (túnel do Cloudflare).
+    // UEFLUX_ALLOWED_HOSTS=dominio1,dominio2 substitui a lista padrão.
+    allowedHosts: (process.env.UEFLUX_ALLOWED_HOSTS ?? '.trycloudflare.com,vizora.center,www.vizora.center')
+      .split(',').map((host) => host.trim()).filter(Boolean),
     proxy: {
       '/api': { target: API_TARGET, changeOrigin: true },
       '/snapshots': { target: API_TARGET, changeOrigin: true },
