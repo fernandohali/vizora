@@ -18,6 +18,7 @@ class AppearanceEncoder:
     _shared_face_detector = None
     _shared_face_recognizer = None
     _shared_provider = "CPUExecutionProvider"
+    _shared_device = "cpu"
 
     def __init__(self):
         import cv2
@@ -52,8 +53,11 @@ class AppearanceEncoder:
                     model = resnet18(weights=weights)
                     model.fc = torch.nn.Identity()
                     model.eval()
-                    AppearanceEncoder._shared_resnet = model
-                    AppearanceEncoder._shared_provider = "PyTorch CPU"
+                    device = "cuda:0" if (torch.cuda.is_available()
+                                          and os.getenv("UEFLUX_DEVICE", "auto").lower() != "cpu") else "cpu"
+                    AppearanceEncoder._shared_resnet = model.to(device)
+                    AppearanceEncoder._shared_device = device
+                    AppearanceEncoder._shared_provider = "PyTorch CUDA" if device != "cpu" else "PyTorch CPU"
 
             if AppearanceEncoder._shared_face_detector is None:
                 model_Candidates = [
@@ -88,6 +92,7 @@ class AppearanceEncoder:
         self.model = AppearanceEncoder._shared_resnet
         self.transform = AppearanceEncoder._shared_transform
         self.provider = AppearanceEncoder._shared_provider
+        self.device = AppearanceEncoder._shared_device
         self.face_detector = AppearanceEncoder._shared_face_detector
         self.face_recognizer = AppearanceEncoder._shared_face_recognizer
 
@@ -234,7 +239,7 @@ class AppearanceEncoder:
                 vector = self.model.run(None, {input_name: tensor.numpy()})[0][0]
             else:
                 with self.torch.inference_mode():
-                    vector = self.model(tensor)[0].numpy()
+                    vector = self.model(tensor.to(self.device))[0].float().cpu().numpy()
         norm = np.linalg.norm(vector)
         if norm > 0:
             vector = vector / norm

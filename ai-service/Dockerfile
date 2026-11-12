@@ -11,7 +11,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY requirements.txt .
 
-RUN pip install --no-cache-dir torch torchvision --extra-index-url https://download.pytorch.org/whl/cpu
+# Variante do PyTorch: cu130 (GPU NVIDIA, driver >= 580) ou cpu.
+#   docker compose build --build-arg TORCH_VARIANT=cpu ai-service
+ARG TORCH_VARIANT=cu130
+RUN pip install --no-cache-dir torch==2.14.1 torchvision --index-url https://download.pytorch.org/whl/${TORCH_VARIANT}
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Model weights are supplied through the compose volume at runtime. Keeping model

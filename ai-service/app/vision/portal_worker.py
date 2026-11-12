@@ -31,6 +31,16 @@ torch.set_num_threads(max(1, int(os.getenv("UEFLUX_TORCH_THREADS", "2"))))
 cv2.setNumThreads(1)
 
 
+def resolve_inference_device():
+    """UEFLUX_DEVICE=auto|cpu|cuda|cuda:N. auto usa a GPU NVIDIA se o PyTorch a enxergar."""
+    wanted = os.getenv("UEFLUX_DEVICE", "auto").strip().lower()
+    if wanted == "cpu" or not torch.cuda.is_available():
+        return "cpu"
+    if wanted in ("auto", "cuda", ""):
+        return "cuda:0"
+    return wanted
+
+
 def limit_openvino_threads(model, model_path):
     """Keep concurrent camera models from each claiming the entire CPU."""
     if not model_path.endswith("_openvino_model"):
@@ -166,6 +176,10 @@ class PortalWorker:
         self.backend_url = backend_url
         configured_model = os.getenv("UEFLUX_PERSON_MODEL")
         self.model_name = configured_model or model
+        self.device = resolve_inference_device()
+        if self.device != "cpu" and self.model_name.rstrip("/").endswith("_openvino_model"):
+            # OpenVINO roda só na CPU; com GPU NVIDIA usa os pesos PyTorch do mesmo modelo.
+            self.model_name = os.getenv("UEFLUX_GPU_MODEL", "/app/models/yolo11n-seg.pt")
         if not configured_model and os.name == "nt":
             windows_ml_model = Path(__file__).resolve().parents[2] / "models" / "yolo11n-seg.onnx"
             if windows_ml_model.is_file():
@@ -284,6 +298,7 @@ class PortalWorker:
                 "fps": round(fps, 1), "skipped_frames": self.skipped_frames,
                 "frame_age_ms": round(self.frame_age_ms),
                 "model": os.path.basename(self.model_name.rstrip("/")),
+                "device": self.device,
                 "inference_provider": self.inference_provider,
                 "decoder_acceleration": self.decoder_acceleration,
                 "processing_resolution": self.processing_resolution,
@@ -521,7 +536,8 @@ class PortalWorker:
                             self.people_visible = 0
                     continue
                 result = model(img, classes=[0], conf=max(0.32, self.confidence),
-                               imgsz=self.inference_size, verbose=False)[0]
+                               imgsz=self.inference_size, device=self.device,
+                               half=self.device != "cpu", verbose=False)[0]
                 self.model_speed = {
                     key: round(float(value), 1)
                     for key, value in (result.speed or {}).items()
@@ -532,7 +548,11 @@ class PortalWorker:
                     backend = getattr(predictor_model, "backend", None)
                     session = getattr(backend, "session", None)
                     providers = session.get_providers() if session is not None else []
-                    self.inference_provider = providers[0] if providers else "PyTorch"
+                    if self.device != "cpu":
+                        self.inference_provider = f"CUDA {torch.cuda.get_device_name(self.device)} (FP16)"
+                    else:
+                        self.inference_provider = providers[0] if providers else (
+                            "OpenVINO CPU" if self.model_name.rstrip("/").endswith("_openvino_model") else "PyTorch CPU")
                 if not model_tuned:
                     limit_openvino_threads(model, self.model_name)
                     model_tuned = True
