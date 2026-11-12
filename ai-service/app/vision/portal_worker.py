@@ -1,4 +1,9 @@
-"""Portal direcional: acompanha pés das pessoas, exige cruzamento, confirmação e detecção facial real (YuNet + SFace)."""
+"""Portal direcional: acompanha os pés das pessoas e gera passagens pela linha de contagem.
+
+Detecção e rastreamento rodam sempre que a análise está ligada; a linha de
+contagem pode ser desativada sem parar o rastreamento. As passagens vão para
+uma fila persistente (Outbox) com passageUid, nunca direto para a rede.
+"""
 import threading
 import time
 import os
@@ -19,6 +24,7 @@ import supervision as sv
 from app.vision.portal_counter import (DirectionalGate, DEFAULT_ENTRY, DEFAULT_CONFIRM,
                                        within_quad, signed_distance, midpoint, segment_position)
 from app.vision.global_tracking import AppearanceEncoder
+from app.vision.passage_rules import LineConfig, PassageEvaluator
 
 DEFAULT_ROI = [[0.408, 0.78], [0.569, 0.78], [0.513, 0.47], [0.443, 0.47]]
 torch.set_num_threads(max(1, int(os.getenv("UEFLUX_TORCH_THREADS", "2"))))
@@ -140,13 +146,22 @@ class PortalWorker:
     def __init__(self, camera_id, source, backend_url, model="yolo11n-seg.pt",
                  confidence=0.25, roi=None, entry_y=0.78, confirm_y=0.71,
                  entry_line=None, confirmation_line=None, global_tracker=None,
-                 counting=True, overlay=True):
+                 counting=True, overlay=True, analysis=True, line_config=None, outbox=None):
         self.camera_id = camera_id
-        # counting: conta entradas/saidas, gera eventos, fotos e IDs globais.
-        # overlay: desenha caixas, IDs e placar no video.
-        # Os dois desligados = so transmite o video, sem rodar a IA.
-        self.counting = bool(counting)
+        # analysis: roda detecção + rastreamento (desligado = só transmite o vídeo).
+        # counting: linha de contagem ativa (desligada = rastreia, mas não gera passagens).
+        # overlay: desenha caixas, IDs e placar no vídeo.
+        self.analysis = bool(analysis)
         self.overlay = bool(overlay)
+        if line_config is None:
+            line_config = LineConfig(entry_line=entry_line or DEFAULT_ENTRY,
+                                     confirmation_line=confirmation_line or DEFAULT_CONFIRM,
+                                     enabled=bool(counting))
+        self.line = line_config
+        self.evaluator = PassageEvaluator(self.line)
+        self.outbox = outbox
+        self.passages_unlinked = 0
+        self._reported_status = None
         self.source = source
         self.backend_url = backend_url
         configured_model = os.getenv("UEFLUX_PERSON_MODEL")
@@ -180,10 +195,6 @@ class PortalWorker:
         self.frame_times = deque(maxlen=30)
         self.lock = threading.Lock()
         self.geometry_lock = threading.RLock()
-        self.gate = DirectionalGate(entry=entry_line or DEFAULT_ENTRY,
-                                    confirmation=confirmation_line or DEFAULT_CONFIRM)
-        self.reverse_gate = DirectionalGate(entry=confirmation_line or DEFAULT_CONFIRM,
-                                            confirmation=entry_line or DEFAULT_ENTRY)
         self.armed = 0
         self.crossed = 0
         self.thread = None
@@ -221,25 +232,21 @@ class PortalWorker:
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=3)
 
+    @property
+    def counting(self):
+        return self.line.enabled
+
     def apply_resolution(self, tracker_id, global_id):
+        # As passagens já foram gravadas na hora do cruzamento (sem ID global).
+        # A revisão manual só associa o track ao ID; não gera passagem nova.
         with self.geometry_lock:
             self.global_ids[int(tracker_id)] = global_id
             if int(tracker_id) in self.person_snapshots:
                 self.person_snapshots[global_id] = self.person_snapshots[int(tracker_id)]
                 if self.global_tracker is not None:
                     self.global_tracker.set_snapshot(global_id, self.person_snapshots[int(tracker_id)], has_face=True)
-            pending = self.pending_passages.pop(int(tracker_id), [])
-            accepted = []
-            for event_type in pending:
-                if self.global_tracker.passage(global_id, self.camera_id, event_type):
-                    if event_type == 'ENTRY':
-                        self.entries += 1
-                    else:
-                        self.exits += 1
-                    accepted.append(event_type)
-        for event_type in accepted:
-            self._publish_event(tracker_id, event_type, global_id, snapshot_path=self.person_snapshots.get(global_id))
-        return accepted
+            linked = self.pending_passages.pop(int(tracker_id), [])
+        return linked
 
     def snapshot(self, quality=95):
         with self.lock:
@@ -270,6 +277,9 @@ class PortalWorker:
                 "people_visible": self.people_visible,
                 "armed": armed, "crossed": crossed,
                 "pending_passages": sum(len(events) for events in self.pending_passages.values()),
+                "passages_without_global_id": self.passages_unlinked,
+                "reversals_suppressed": self.evaluator.suppressed,
+                "line": self.line.to_dict(), "analysis": self.analysis,
                 "geometry": geometry, "processed_frames": frame_index,
                 "fps": round(fps, 1), "skipped_frames": self.skipped_frames,
                 "frame_age_ms": round(self.frame_age_ms),
@@ -285,35 +295,51 @@ class PortalWorker:
                 "counting": self.counting, "overlay": self.overlay}
 
     def options(self):
-        return {"counting": self.counting, "overlay": self.overlay}
+        return {"counting": self.counting, "overlay": self.overlay, "analysis": self.analysis}
 
-    def update_options(self, counting=None, overlay=None):
+    def update_options(self, counting=None, overlay=None, analysis=None):
+        if counting is not None and bool(counting) != self.line.enabled:
+            self.apply_line_config({**self.line.to_dict(), "enabled": bool(counting)})
         with self.geometry_lock:
-            if counting is not None:
-                self.counting = bool(counting)
-                if not self.counting:
-                    self.pending_passages.clear()
             if overlay is not None:
                 self.overlay = bool(overlay)
-        if not self.counting and self.global_tracker is not None:
+            if analysis is not None:
+                self.analysis = bool(analysis)
+        if not self.analysis and self.global_tracker is not None:
             self.global_tracker.set_visible(self.camera_id, [])
         return self.options()
 
     def geometry(self):
         return {
-            "entry_line": [list(p) for p in self.gate.entry],
-            "confirmation_line": [list(p) for p in self.gate.confirmation],
+            "entry_line": [list(p) for p in self.line.entry_line],
+            "confirmation_line": [list(p) for p in self.line.confirmation_line],
         }
 
-    def update_geometry(self, entry_line, confirmation_line):
-        updated = DirectionalGate(entry=entry_line, confirmation=confirmation_line)
-        reverse = DirectionalGate(entry=confirmation_line, confirmation=entry_line)
+    def apply_line_config(self, data):
+        """Aplica a configuração da linha (vinda do backend) sem reiniciar a câmera."""
+        config = LineConfig.from_dict(data, fallback=self.line)
         with self.geometry_lock:
-            self.gate = updated
-            self.reverse_gate = reverse
+            self.line = config
+            self.evaluator.apply(config)
             self.armed = 0
             self.crossed = 0
-            return self.geometry()
+        return config.to_dict()
+
+    def update_geometry(self, entry_line, confirmation_line):
+        self.apply_line_config({**self.line.to_dict(), "entry_line": entry_line,
+                                "confirmation_line": confirmation_line})
+        return self.geometry()
+
+    def _report_status(self):
+        """Envia ao backend só as mudanças de estado (perda/retomada de sinal)."""
+        current = (self.status, self.error if self.status != "processing" else None)
+        if current == self._reported_status or self.outbox is None:
+            return
+        self._reported_status = current
+        try:
+            self.outbox.enqueue_camera_status(self.camera_id, current[0], current[1])
+        except Exception:
+            pass
 
     def _resolve_source(self):
         src = self.source
@@ -386,15 +412,25 @@ class PortalWorker:
         except Exception:
             return None, None, False
 
-    def _publish_event(self, tracker_id, event_type, global_id=None, snapshot_path=None):
-        payload = {"cameraId": self.camera_id, "trackerId": int(tracker_id),
-                   "eventType": event_type, "confidence": self.confidence,
-                   "timestamp": datetime.now(timezone.utc).isoformat()}
-        if global_id:
-            payload['globalId'] = global_id
+    def _publish_event(self, tracker_id, event_type, global_id=None, snapshot_path=None,
+                       timestamp=None, line_id=None):
         snap = (snapshot_path or
                 self.person_snapshots.get(tracker_id) or
                 (self.person_snapshots.get(global_id) if global_id else None))
+        if self.outbox is not None:
+            # Grava em disco antes de enviar; a entrega e os reenvios ficam com a fila.
+            return self.outbox.enqueue_passage(
+                camera_id=self.camera_id, event_type=event_type, tracker_id=tracker_id,
+                global_id=global_id, counting_line_id=line_id, confidence=self.confidence,
+                snapshot_path=snap, timestamp=timestamp,
+            )
+        payload = {"cameraId": self.camera_id, "trackerId": int(tracker_id),
+                   "eventType": event_type, "confidence": self.confidence,
+                   "timestamp": timestamp or datetime.now(timezone.utc).isoformat()}
+        if global_id:
+            payload['globalId'] = global_id
+        if line_id:
+            payload['countingLineId'] = line_id
         if snap:
             payload['snapshotPath'] = snap
         try:
@@ -402,6 +438,7 @@ class PortalWorker:
             response.raise_for_status()
         except Exception as exc:
             self.error = "Evento não persistido: " + str(exc)
+        return None
 
     def _loop(self):
         reader = None
@@ -432,6 +469,7 @@ class PortalWorker:
                 text_position=sv.Position.TOP_CENTER,
             )
             while self.is_running:
+                self._report_status()
                 if reader is None:
                     self.status = "connecting"
                     try:
@@ -467,7 +505,7 @@ class PortalWorker:
                     )
                 height, width = img.shape[:2]
                 self.processing_resolution = f"{width}x{height}"
-                if not self.counting and not self.overlay:
+                if not self.analysis:
                     ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
                     self.frame_age_ms = max(0, (time.monotonic() - frame_at) * 1000)
                     if ok:
@@ -537,8 +575,9 @@ class PortalWorker:
                 visible_non_static_tids = []
 
                 with self.geometry_lock:
-                    gate = self.gate
-                    reverse_gate = self.reverse_gate
+                    evaluator = self.evaluator
+                    line = self.line
+                    gate = evaluator.forward
                     for box, mask, conf, _, tracker_id, _ in tracked:
                         if tracker_id is None:
                             continue
@@ -612,7 +651,7 @@ class PortalWorker:
                             not has_face
                             or (now_mono - self.last_snapshot_time.get(tracker_id, 0) > 4.0)
                         )
-                        if self.counting and should_try_face and (
+                        if self.analysis and should_try_face and (
                                 now_mono - self.last_snapshot_time.get(tracker_id, 0) > self.face_detection_interval):
                             self.last_snapshot_time[tracker_id] = now_mono
                             detected_url, detected_fvec, detected_ok = self._save_face_snapshot(
@@ -628,7 +667,7 @@ class PortalWorker:
                         is_moving_human = (len(dq) >= 4 and displacement >= 0.025) or inside or approaching
                         allow_new_id = bool(has_face or is_moving_human)
 
-                        if self.counting and self.encoder is not None and self.global_tracker is not None and (
+                        if self.encoder is not None and self.global_tracker is not None and (
                             tracker_id not in self.global_ids
                             or now_mono - self.last_encoded.get(tracker_id, 0) > 2.5
                         ):
@@ -665,21 +704,11 @@ class PortalWorker:
                             'time': now_mono
                         }
 
-                        if self.counting and global_id and tracker_id in self.pending_passages:
-                            for event_type in self.pending_passages.pop(tracker_id):
-                                if self.global_tracker.passage(global_id, self.camera_id, event_type):
-                                    if event_type == 'ENTRY':
-                                        self.entries += 1
-                                    else:
-                                        self.exits += 1
-                                    events_to_publish.append((tracker_id, event_type, global_id, self.person_snapshots.get(global_id)))
-
                         active_ids.add(tracker_id)
-                        counted = gate.update(tracker_id, foot, self.frame_index)
-                        reverse_counted = reverse_gate.update(tracker_id, foot, self.frame_index)
-
-                        if counted and self.counting:
-                            # Ao cruzar a linha, força a criação/associação de ID caso ainda não tenha
+                        # Passagens pela linha de contagem (vazio se a linha estiver desativada).
+                        for event_type in evaluator.update(tracker_id, foot, self.frame_index):
+                            crossed_at = datetime.now(timezone.utc).isoformat()
+                            # Ao cruzar, tenta associar um ID global caso ainda não tenha.
                             if not global_id and self.encoder is not None and self.global_tracker is not None:
                                 vec = self.encoder.encode(raw_img, box, mask=mask)
                                 global_id = self.global_tracker.observe(
@@ -692,51 +721,31 @@ class PortalWorker:
                                 raw_img, box, tracker_id, global_id=global_id, mask=mask
                             )
                             accepted = True
-                            if self.global_tracker is not None:
-                                if global_id:
-                                    accepted = self.global_tracker.passage(global_id, self.camera_id, 'ENTRY')
-                                    if snap_crossing and ok_face:
-                                        self.global_tracker.set_snapshot(global_id, snap_crossing, has_face=True)
-                                else:
-                                    self.pending_passages.setdefault(tracker_id, []).append('ENTRY')
-                                    accepted = False
-                            if accepted:
+                            if self.global_tracker is not None and global_id:
+                                # Mesmo ID global já registrou este sentido (ex.: duas câmeras
+                                # no mesmo portal): não é uma passagem nova.
+                                accepted = self.global_tracker.passage(global_id, self.camera_id, event_type)
+                                if snap_crossing and ok_face:
+                                    self.global_tracker.set_snapshot(global_id, snap_crossing, has_face=True)
+                            if not accepted:
+                                continue
+                            if not global_id:
+                                # Sem associação confiável: a passagem é gravada mesmo assim,
+                                # sem ID global (nunca fica esperando e nunca se perde).
+                                self.passages_unlinked += 1
+                                self.pending_passages.setdefault(tracker_id, []).append(event_type)
+                            if event_type == 'ENTRY':
                                 self.entries += 1
-                                events_to_publish.append((
-                                    tracker_id, "ENTRY", global_id,
-                                    (snap_crossing if ok_face else None) or self.person_snapshots.get(global_id) or self.person_snapshots.get(tracker_id)
-                                ))
-
-                        if reverse_counted and self.counting:
-                            if not global_id and self.encoder is not None and self.global_tracker is not None:
-                                vec = self.encoder.encode(raw_img, box, mask=mask)
-                                global_id = self.global_tracker.observe(
-                                    self.camera_id, tracker_id, vec, position=foot,
-                                    face_vector=face_vec, has_face=has_face, allow_new=True
-                                )
-                                if global_id:
-                                    self.global_ids[tracker_id] = global_id
-                            snap_crossing, _, ok_face = self._save_face_snapshot(
-                                raw_img, box, tracker_id, global_id=global_id, mask=mask
-                            )
-                            accepted = True
-                            if self.global_tracker is not None:
-                                if global_id:
-                                    accepted = self.global_tracker.passage(global_id, self.camera_id, 'EXIT')
-                                    if snap_crossing and ok_face:
-                                        self.global_tracker.set_snapshot(global_id, snap_crossing, has_face=True)
-                                else:
-                                    self.pending_passages.setdefault(tracker_id, []).append('EXIT')
-                                    accepted = False
-                            if accepted:
+                            else:
                                 self.exits += 1
-                                events_to_publish.append((
-                                    tracker_id, "EXIT", global_id,
-                                    (snap_crossing if ok_face else None) or self.person_snapshots.get(global_id) or self.person_snapshots.get(tracker_id)
-                                ))
+                            events_to_publish.append((
+                                tracker_id, event_type, global_id,
+                                (snap_crossing if ok_face else None) or self.person_snapshots.get(global_id) or self.person_snapshots.get(tracker_id),
+                                crossed_at, line.line_id,
+                            ))
 
-                        state = gate.tracks.get(tracker_id)
-                        is_counted = state.counted if state else False
+                        # "OK" no rótulo: este track já gerou uma passagem.
+                        is_counted = tracker_id in evaluator.last_passage
 
                         global_id = self.global_ids.get(tracker_id)
                         if global_id:
@@ -758,22 +767,17 @@ class PortalWorker:
                         feet_to_draw.append(((int(foot[0] * width), int(foot[1] * height)), foot_color))
 
                     if self.global_tracker is not None:
-                        self.global_tracker.set_visible(self.camera_id, visible_non_static_tids if self.counting else [])
+                        # O rastreamento continua com a linha desativada.
+                        self.global_tracker.set_visible(self.camera_id, visible_non_static_tids)
 
-                    gate.expire(self.frame_index)
-                    reverse_gate.expire(self.frame_index)
-                    counts = gate.counts(active_ids)
-                    reverse_counts = reverse_gate.counts(active_ids)
-                    self.armed = counts["armed"] + reverse_counts["armed"]
-                    self.crossed = counts["crossed"] + reverse_counts["crossed"]
+                    evaluator.expire(self.frame_index)
+                    counts = evaluator.counts(active_ids)
+                    self.armed = counts["armed"]
+                    self.crossed = counts["crossed"]
 
-                for item in events_to_publish:
-                    if len(item) == 4:
-                        t_id, ev_type, g_id, s_path = item
-                        self._publish_event(t_id, ev_type, g_id, snapshot_path=s_path)
-                    else:
-                        t_id, ev_type, g_id = item
-                        self._publish_event(t_id, ev_type, g_id)
+                for t_id, ev_type, g_id, s_path, crossed_at, line_id in events_to_publish:
+                    self._publish_event(t_id, ev_type, g_id, snapshot_path=s_path,
+                                        timestamp=crossed_at, line_id=line_id)
 
                 # Filtra tracked para desenhar apenas trilhas ativas não-estáticas
                 if self.overlay and len(tracked) > 0 and len(active_ids) > 0:
@@ -796,7 +800,7 @@ class PortalWorker:
                     if self.counting:
                         header = f"PASSAGENS: {self.entries + self.exits}  ENTRADAS: {self.entries}  SAIDAS: {self.exits}"
                     else:
-                        header = "CONTAGEM DESLIGADA"
+                        header = "LINHA DESATIVADA - SO RASTREAMENTO"
                     cv2.putText(img, header, (17, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (90, 220, 170), 2)
                     model_label = "SEGMENTACAO YOLO11" if "seg" in self.model_name.lower() else "DETECCAO YOLO11"
                     cv2.putText(img, f"{model_label}  |  DETECTADAS: {len(active_ids)}", (17, 58),
@@ -824,3 +828,4 @@ class PortalWorker:
             self.is_running = False
             if self.status != "error":
                 self.status = "stopped"
+            self._report_status()

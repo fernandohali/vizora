@@ -47,6 +47,9 @@ services:
       CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}"
       SNAPSHOTS_DIR: "/app/snapshots"
       GLOBAL_ID_RETENTION_HOURS: "${GLOBAL_ID_RETENTION_HOURS:-24}"
+      # Fuso usado para "hoje" quando não há evento em andamento.
+      EVENT_TIMEZONE: "${EVENT_TIMEZONE:-America/Bahia}"
+      OCCUPANCY_SAMPLE_SECONDS: "${OCCUPANCY_SAMPLE_SECONDS:-60}"
     volumes:
       - ./data/snapshots:/app/snapshots
       - ./backend/dist:/app/dist
@@ -82,8 +85,11 @@ services:
       PORTA_1_RTSP_URL: "${PORTA_1_RTSP_URL:-}"
       PORTA_2_RTSP_URL: "${PORTA_2_RTSP_URL:-}"
       PORTA_3_RTSP_URL: "${PORTA_3_RTSP_URL:-}"
+      # Fila persistente de passagens (sobrevive a reinícios do container).
+      UEFLUX_STATE_DIR: "/app/data/state"
     volumes:
       - ./data/snapshots:/app/data/snapshots
+      - ./data/ai-state:/app/data/state
       - ./ai-service/models:/app/models
       - ./ai-service/app:/app/app
       - ./ai-service/main.py:/app/main.py

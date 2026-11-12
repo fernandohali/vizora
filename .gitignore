@@ -38,3 +38,6 @@ build/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Estado local da IA (fila persistente de passagens)
+/data/ai-state/

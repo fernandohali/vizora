@@ -8,6 +8,10 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// Observação sobre datas: colunas antigas (DateTime sem @db) são timestamp
+// sem fuso gravado sempre em UTC pelo Prisma. Colunas novas usam timestamptz.
+// O fuso de exibição de cada evento fica em MonitoredEvent.timezone.
+
 enum EventType {
   ENTRY
   EXIT
@@ -17,6 +21,24 @@ enum CameraStatus {
   ONLINE
   OFFLINE
   WARNING
+}
+
+enum MonitoredEventStatus {
+  PLANNED
+  ACTIVE
+  CLOSED
+}
+
+// Quais sentidos de cruzamento geram passagem numa linha de contagem.
+enum CountingMode {
+  ENTRY_ONLY
+  EXIT_ONLY
+  BIDIRECTIONAL
+}
+
+enum PassageSource {
+  AI
+  MANUAL
 }
 
 model Camera {
@@ -29,28 +51,42 @@ model Camera {
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
-  events      AccessEvent[]
-  aggregates  DailyAggregate[]
+  events        AccessEvent[]
+  aggregates    DailyAggregate[]
+  countingLines CountingLine[]
+  statusLogs    CameraStatusLog[]
+  eventLinks    MonitoredEventCamera[]
 
   @@map("cameras")
 }
 
 model AccessEvent {
-  id           Int        @id @default(autoincrement())
-  cameraId     String
-  trackerId    Int?       // ID numérico temporário gerado pelo ByteTrack
-  globalId     String?
-  validated    Boolean    @default(false)
-  eventType    EventType  // ENTRY ou EXIT
-  confidence   Float?
-  snapshotPath String?    // URL ou caminho do snapshot do momento
-  timestamp    DateTime   @default(now())
+  id             Int            @id @default(autoincrement())
+  cameraId       String
+  trackerId      Int?           // ID numérico temporário gerado pelo ByteTrack
+  globalId       String?
+  validated      Boolean        @default(false)
+  eventType      EventType      // ENTRY ou EXIT
+  confidence     Float?
+  snapshotPath   String?        // URL ou caminho do snapshot do momento
+  timestamp      DateTime       @default(now())
 
-  camera       Camera     @relation(fields: [cameraId], references: [id], onDelete: Cascade)
+  // Fase 1: integridade e histórico por evento
+  passageUid     String?        @unique // gerado pela IA; garante gravação idempotente
+  eventId        String?
+  countingLineId String?
+  source         PassageSource  @default(AI)
+  receivedAt     DateTime       @default(now()) @db.Timestamptz(3)
+
+  camera         Camera          @relation(fields: [cameraId], references: [id], onDelete: Restrict)
+  event          MonitoredEvent? @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  countingLine   CountingLine?   @relation(fields: [countingLineId], references: [id], onDelete: SetNull)
 
   @@index([cameraId, timestamp])
   @@index([timestamp])
   @@index([globalId, timestamp])
+  @@index([eventId, timestamp])
+  @@index([eventId, countingLineId, timestamp])
   @@map("access_events")
 }
 
@@ -78,4 +114,127 @@ model User {
   createdAt    DateTime @default(now())
 
   @@map("users")
+}
+
+// Um evento monitorado (ex.: FENTEC 2026, dia 1). Os registros de passagem,
+// ocupação e estado das câmeras ficam vinculados a ele e nunca são
+// sobrescritos por um evento novo.
+model MonitoredEvent {
+  id               String               @id @default(cuid())
+  name             String
+  location         String?
+  timezone         String               @default("America/Bahia")
+  startsAt         DateTime             @db.Timestamptz(3)
+  endsAt           DateTime             @db.Timestamptz(3)
+  status           MonitoredEventStatus @default(PLANNED)
+  initialOccupancy Int                  @default(0)
+  startedAt        DateTime?            @db.Timestamptz(3)
+  closedAt         DateTime?            @db.Timestamptz(3)
+  summary          Json?                // consolidado gravado ao encerrar
+  createdAt        DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime             @updatedAt @db.Timestamptz(3)
+
+  cameras          MonitoredEventCamera[]
+  passages         AccessEvent[]
+  countingLines    CountingLine[]
+  occupancySamples OccupancySample[]
+  adjustments      OperatorAdjustment[]
+  cameraStatusLogs CameraStatusLog[]
+
+  @@index([status])
+  @@index([startsAt])
+  @@map("monitored_events")
+}
+
+model MonitoredEventCamera {
+  eventId  String
+  cameraId String
+  area     String? // área monitorada pela câmera neste evento
+
+  event    MonitoredEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  camera   Camera         @relation(fields: [cameraId], references: [id], onDelete: Restrict)
+
+  @@id([eventId, cameraId])
+  @@map("monitored_event_cameras")
+}
+
+// Linha de contagem (portal) de uma câmera. eventId nulo = configuração padrão
+// da câmera; com eventId = configuração específica daquele evento.
+// scopeKey = eventId ?? "default" (permite unicidade mesmo com eventId nulo).
+model CountingLine {
+  id               String        @id @default(cuid())
+  cameraId         String
+  eventId          String?
+  scopeKey         String
+  portalName       String?
+  enabled          Boolean       @default(true)
+  mode             CountingMode  @default(BIDIRECTIONAL)
+  // false: cruzar da linha de entrada para a de confirmação = ENTRADA.
+  // true:  o mesmo movimento = SAÍDA.
+  invertDirection  Boolean       @default(false)
+  entryLine        Json          // [[x,y],[x,y]] normalizados 0..1
+  confirmationLine Json
+  version          Int           @default(1)
+  updatedBy        String?
+  createdAt        DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime      @updatedAt @db.Timestamptz(3)
+
+  camera           Camera          @relation(fields: [cameraId], references: [id], onDelete: Restrict)
+  event            MonitoredEvent? @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  passages         AccessEvent[]
+
+  @@unique([cameraId, scopeKey])
+  @@map("counting_lines")
+}
+
+// Amostra periódica da ocupação estimada (não é registro por frame).
+model OccupancySample {
+  id                   Int            @id @default(autoincrement())
+  eventId              String
+  at                   DateTime       @db.Timestamptz(3)
+  entries              Int
+  exits                Int
+  adjustments          Int
+  estimatedOccupancy   Int
+  activeCameras        Int
+  countingLinesOnline  Int
+  countingLinesTotal   Int
+  exitCoverage         Boolean
+
+  event                MonitoredEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, at])
+  @@map("occupancy_samples")
+}
+
+// Ajustes manuais feitos por operadores (ocupação, correções).
+model OperatorAdjustment {
+  id        Int            @id @default(autoincrement())
+  eventId   String
+  at        DateTime       @default(now()) @db.Timestamptz(3)
+  delta     Int
+  reason    String
+  operator  String?
+
+  event     MonitoredEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, at])
+  @@map("operator_adjustments")
+}
+
+// Transições de estado das câmeras (só mudanças, não cada verificação).
+model CameraStatusLog {
+  id        Int             @id @default(autoincrement())
+  cameraId  String
+  eventId   String?
+  at        DateTime        @default(now()) @db.Timestamptz(3)
+  status    String          // processing | connecting | reconnecting | stopped | error
+  error     String?
+
+  camera    Camera          @relation(fields: [cameraId], references: [id], onDelete: Restrict)
+  event     MonitoredEvent? @relation(fields: [eventId], references: [id], onDelete: SetNull)
+
+  @@index([cameraId, at])
+  @@index([eventId, at])
+  @@map("camera_status_logs")
 }

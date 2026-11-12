@@ -23,7 +23,7 @@ export const initWebSocket = (server: HttpServer, origins: string[]) => {
   return io;
 };
 
-export const broadcastEvent = (eventType: 'ACCESS_EVENT' | 'METRICS_UPDATE' | 'CAMERA_STATUS' | 'PERSON_DISMISSED' | 'DATA_RESET', data: any) => {
+export const broadcastEvent = (eventType: 'ACCESS_EVENT' | 'METRICS_UPDATE' | 'CAMERA_STATUS' | 'PERSON_DISMISSED' | 'DATA_RESET' | 'MONITORED_EVENT' | 'COUNTING_LINE', data: any) => {
   if (io) {
     io.emit(eventType, data);
   }

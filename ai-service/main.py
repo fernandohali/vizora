@@ -15,6 +15,9 @@ from app.vision.pipeline import CameraStreamWorker
 from app.vision.portal_worker import PortalWorker
 from app.vision.portal_counter import validate_lines, DEFAULT_ENTRY, DEFAULT_CONFIRM
 from app.vision.global_tracking import tracker_from_env
+from app.vision.passage_rules import LineConfig
+from app.services.outbox import Outbox, backend_base_url, default_outbox_path
+from app.services import line_sync
 
 app = FastAPI(title="UEFlux IA - Monitoramento do Portal", version="1.1.0")
 app.add_middleware(CORSMiddleware,
@@ -24,6 +27,7 @@ app.add_middleware(CORSMiddleware,
 active_workers: Dict[str, CameraStreamWorker] = {}
 portal_workers: Dict[str, PortalWorker] = {}
 global_tracker = tracker_from_env()
+outbox = Outbox(default_outbox_path())
 PORTAL_SOURCE_ENV = {
     "cam-porta-1": "PORTA_1_RTSP_URL",
     "cam-porta-2": "PORTA_2_RTSP_URL",
@@ -89,7 +93,12 @@ def _save_camera_geometry(
 
 def _camera_options(camera_id: str) -> Dict[str, bool]:
     saved = _load_saved_geometries().get(camera_id, {})
-    return {"counting": bool(saved.get("counting", True)), "overlay": bool(saved.get("overlay", True))}
+    counting = bool(saved.get("counting", True))
+    overlay = bool(saved.get("overlay", True))
+    # Antes, contagem e overlay desligados significavam "só vídeo, sem IA".
+    # Esse caso vira analysis=False para não aumentar o uso de CPU.
+    analysis = bool(saved.get("analysis", counting or overlay))
+    return {"counting": counting, "overlay": overlay, "analysis": analysis}
 
 
 def _save_camera_options(camera_id: str, options: Dict[str, bool]) -> None:
@@ -122,6 +131,50 @@ def _portal_sources() -> Dict[str, str]:
     return sources
 
 
+def _line_config_for(camera_id: str, entry_line, confirmation_line) -> LineConfig:
+    """Configuração da linha: a do backend (fonte oficial) ou, se ele estiver
+    fora do ar, a geometria local salva em portal_geometries.json."""
+    options = _camera_options(camera_id)
+    local = LineConfig(entry_line=entry_line, confirmation_line=confirmation_line, enabled=options["counting"])
+    remote = line_sync.fetch_line_config(camera_id)
+    if remote:
+        try:
+            return LineConfig.from_dict(remote, fallback=local)
+        except ValueError:
+            pass
+    else:
+        # Primeira vez desta câmera: registra a configuração local no backend.
+        line_sync.push_line_config(camera_id, local.to_dict(), event_id=None)
+    return local
+
+
+def _make_worker(cam_id: str, source: str, entry_line, confirmation_line, **extra) -> PortalWorker:
+    options = _camera_options(cam_id)
+    return PortalWorker(
+        camera_id=cam_id,
+        source=source,
+        backend_url=os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events"),
+        model=extra.pop("model", "yolo11n-seg.pt"),
+        confidence=extra.pop("confidence", 0.20),
+        global_tracker=global_tracker,
+        overlay=options["overlay"],
+        analysis=options["analysis"],
+        line_config=_line_config_for(cam_id, entry_line, confirmation_line),
+        outbox=outbox,
+        **extra,
+    )
+
+
+@app.on_event("startup")
+def start_outbox():
+    outbox.start(interval=float(os.getenv("UEFLUX_OUTBOX_INTERVAL", "1.0")))
+
+
+@app.on_event("shutdown")
+def stop_outbox():
+    outbox.stop()
+
+
 @app.on_event("startup")
 def auto_start_configured_portals():
     saved_geoms = _load_saved_geometries()
@@ -131,17 +184,7 @@ def auto_start_configured_portals():
             continue
         entry_line = geom.get("entry_line") or [[DEFAULT_ENTRY[0][0], 0.78], [DEFAULT_ENTRY[1][0], 0.78]]
         confirmation_line = geom.get("confirmation_line") or [[DEFAULT_CONFIRM[0][0], 0.71], [DEFAULT_CONFIRM[1][0], 0.71]]
-        worker = PortalWorker(
-            camera_id=cam_id,
-            source=source,
-            backend_url=os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events"),
-            model="yolo11n-seg.pt",
-            confidence=0.20,
-            entry_line=entry_line,
-            confirmation_line=confirmation_line,
-            global_tracker=global_tracker,
-            **_camera_options(cam_id),
-        )
+        worker = _make_worker(cam_id, source, entry_line, confirmation_line)
         portal_workers[cam_id] = worker
         worker.start()
 
@@ -165,20 +208,8 @@ def _start_discovered_camera(cam: dict, source: str) -> None:
     old = portal_workers.get(cam_id)
     if old:
         old.stop()
-    worker = PortalWorker(
-        camera_id=cam_id,
-        source=source,
-        backend_url=os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events"),
-        model="yolo11n-seg.pt",
-        confidence=0.20,
-        entry_line=entry_line,
-        confirmation_line=confirmation_line,
-        global_tracker=global_tracker,
-        **_camera_options(cam_id),
-    )
-    portal_workers[cam_id] = worker
-    worker.start()
     # Mantem o cadastro do painel em dia (sem gravar a senha no banco).
+    # Vem antes do worker: a linha de contagem no backend exige a câmera cadastrada.
     try:
         import urllib.request
         backend = os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events").rsplit("/api/", 1)[0]
@@ -193,6 +224,9 @@ def _start_discovered_camera(cam: dict, source: str) -> None:
         urllib.request.urlopen(req, timeout=5).close()
     except Exception:
         pass
+    worker = _make_worker(cam_id, source, entry_line, confirmation_line)
+    portal_workers[cam_id] = worker
+    worker.start()
 
 
 def _worker_state(cam_id: str) -> Optional[str]:
@@ -332,7 +366,40 @@ def reset_tracking():
             worker.person_snapshots.clear()
             worker.last_encoded.clear()
             worker.pending_passages.clear()
+            worker.entries = 0
+            worker.exits = 0
+            worker.passages_unlinked = 0
     return {"message": "Sessão de rastreamento reiniciada com sucesso."}
+
+
+class EventChangedRequest(BaseModel):
+    eventId: Optional[str] = None
+
+
+@app.post("/monitoring/event-changed")
+def monitoring_event_changed(req: EventChangedRequest):
+    """Chamado pelo backend ao iniciar/encerrar um evento: zera a sessão de
+    rastreamento (IDs e contadores do vídeo) e recarrega a linha efetiva de
+    cada câmera (a do evento novo, ou a padrão)."""
+    reset_tracking()
+    reloaded = {}
+    for cam_id, worker in list(portal_workers.items()):
+        remote = line_sync.fetch_line_config(cam_id)
+        if remote:
+            try:
+                worker.apply_line_config(remote)
+                reloaded[cam_id] = remote.get("line_id")
+            except ValueError as exc:
+                reloaded[cam_id] = f"inválida: {exc}"
+    return {"eventId": req.eventId, "reloaded": reloaded}
+
+
+@app.get("/monitoring/outbox")
+def monitoring_outbox(dead: bool = False):
+    data = outbox.stats()
+    if dead:
+        data["dead_items"] = outbox.dead_items()
+    return data
 
 
 @app.get('/tracking')
@@ -465,15 +532,10 @@ def portal_start(req: PortalRequest):
     resolved_entry = req.entry_line or saved_geom.get("entry_line") or [[DEFAULT_ENTRY[0][0], req.entry_y], [DEFAULT_ENTRY[1][0], req.entry_y]]
     resolved_confirm = req.confirmation_line or saved_geom.get("confirmation_line") or [[DEFAULT_CONFIRM[0][0], req.confirm_y], [DEFAULT_CONFIRM[1][0], req.confirm_y]]
     _save_camera_geometry(req.camera_id, resolved_entry, resolved_confirm, source=source)
-    worker = PortalWorker(
-        camera_id=req.camera_id, source=source,
-        backend_url=os.getenv("NODE_BACKEND_URL", "http://localhost:4000/api/events"),
+    worker = _make_worker(
+        req.camera_id, source, resolved_entry, resolved_confirm,
         model=req.model_name, confidence=req.confidence,
         roi=req.roi, entry_y=req.entry_y, confirm_y=req.confirm_y,
-        entry_line=resolved_entry,
-        confirmation_line=resolved_confirm,
-        global_tracker=global_tracker,
-        **_camera_options(req.camera_id),
     )
     portal_workers[req.camera_id] = worker
     worker.start()
@@ -487,13 +549,48 @@ def update_portal_geometry(camera_id: str, req: PortalGeometryRequest):
         raise HTTPException(404, "Câmera não iniciada")
     updated_geom = worker.update_geometry(req.entry_line, req.confirmation_line)
     _save_camera_geometry(camera_id, req.entry_line, req.confirmation_line)
-    return {"geometry": updated_geom,
+    synced = line_sync.push_line_config(camera_id, worker.line.to_dict(), event_id=worker.line.event_id)
+    if synced and synced.get("line_id"):
+        worker.apply_line_config(synced)
+    return {"geometry": updated_geom, "saved_in_backend": bool(synced),
             "entries": worker.entries, "message": "Geometria aplicada sem reiniciar a câmera"}
+
+
+class LineConfigRequest(BaseModel):
+    enabled: bool = True
+    mode: str = "BIDIRECTIONAL"
+    invert_direction: bool = False
+    entry_line: Optional[List[List[float]]] = None
+    confirmation_line: Optional[List[List[float]]] = None
+    line_id: Optional[str] = None
+    event_id: Optional[str] = None
+    portal_name: Optional[str] = None
+    version: int = 0
+
+
+@app.put("/portal/{camera_id}/line-config")
+def update_line_config(camera_id: str, req: LineConfigRequest):
+    """Chamado pelo backend quando a linha de contagem muda no banco."""
+    data = req.model_dump()
+    worker = portal_workers.get(camera_id)
+    if data.get("entry_line") and data.get("confirmation_line"):
+        _save_camera_geometry(camera_id, data["entry_line"], data["confirmation_line"])
+    options = _camera_options(camera_id)
+    options["counting"] = bool(req.enabled)
+    _save_camera_options(camera_id, options)
+    if not worker:
+        return {"camera_id": camera_id, "applied": False, "reason": "câmera não iniciada; vale no próximo início"}
+    try:
+        line = worker.apply_line_config(data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"camera_id": camera_id, "applied": True, "line": line}
 
 
 class CameraOptionsRequest(BaseModel):
     counting: Optional[bool] = None
     overlay: Optional[bool] = None
+    analysis: Optional[bool] = None
 
 
 @app.get("/portal/options")
@@ -509,11 +606,17 @@ def portal_options_update(camera_id: str, req: CameraOptionsRequest):
         options["counting"] = req.counting
     if req.overlay is not None:
         options["overlay"] = req.overlay
+    if req.analysis is not None:
+        options["analysis"] = req.analysis
     _save_camera_options(camera_id, options)
     worker = portal_workers.get(camera_id)
+    synced = None
     if worker:
         worker.update_options(**options)
-    return {"camera_id": camera_id, **options}
+        if req.counting is not None:
+            # Ativar/desativar a linha é configuração persistente do backend.
+            synced = line_sync.push_line_config(camera_id, worker.line.to_dict(), event_id=worker.line.event_id)
+    return {"camera_id": camera_id, **options, "saved_in_backend": bool(synced) if req.counting is not None else None}
 
 
 @app.get("/portal/{camera_id}/status")

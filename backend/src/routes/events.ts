@@ -2,7 +2,9 @@ import { Router } from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../services/prisma.js';
+import { findEventAt, getActiveEvent } from '../services/monitoring.js';
 import { broadcastEvent } from '../websocket/socket.js';
 import { config } from '../config/index.js';
 import { z } from 'zod';
@@ -22,22 +24,37 @@ const storage = multer.diskStorage({
 const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } });
 
 const createEventSchema = z.object({
+  // Gerado pela IA uma única vez por passagem; reenvios com o mesmo valor não duplicam.
+  passageUid: z.string().min(8).max(64).regex(/^[A-Za-z0-9_-]+$/).optional(),
   cameraId: z.string(),
-  trackerId: z.number().optional(),
-  globalId: z.string().regex(/^P-[A-F0-9]{6}-\d+$/).optional(),
+  trackerId: z.number().int().optional(),
+  globalId: z.string().regex(/^(P-[A-F0-9]{6}-\d+|PERSON-\d{6,})$/).optional(),
   eventType: z.enum(['ENTRY', 'EXIT']),
   confidence: z.number().optional(),
   snapshotPath: z.string().optional(),
-  timestamp: z.string().optional(),
+  timestamp: z.string().datetime({ offset: true }).optional(),
+  countingLineId: z.string().optional(),
 });
 
-// Endpoint chamado pelo AI Service (Python) ao detectar cruzamento de linha
-eventsRouter.post('/', async (req, res) => {
-  try {
-    const data = createEventSchema.parse(req.body);
+type PassageInput = z.infer<typeof createEventSchema>;
+const passageInclude = { camera: { select: { name: true, location: true } } } as const;
 
+/** Grava uma passagem de forma idempotente e a associa ao evento do instante. */
+async function recordPassage(data: PassageInput) {
+  if (data.passageUid) {
+    const existing = await prisma.accessEvent.findUnique({ where: { passageUid: data.passageUid }, include: passageInclude });
+    if (existing) return { event: existing, duplicate: true };
+  }
+  const at = data.timestamp ? new Date(data.timestamp) : new Date();
+  const monitored = await findEventAt(at);
+  let countingLineId = data.countingLineId ?? null;
+  if (countingLineId && !(await prisma.countingLine.findUnique({ where: { id: countingLineId } }))) {
+    countingLineId = null; // linha removida depois do cruzamento: a passagem vale mesmo assim
+  }
+  try {
     const event = await prisma.accessEvent.create({
       data: {
+        passageUid: data.passageUid,
         cameraId: data.cameraId,
         trackerId: data.trackerId,
         globalId: data.globalId,
@@ -45,22 +62,63 @@ eventsRouter.post('/', async (req, res) => {
         eventType: data.eventType,
         confidence: data.confidence,
         snapshotPath: data.snapshotPath,
-        timestamp: data.timestamp ? new Date(data.timestamp) : new Date(),
+        timestamp: at,
+        eventId: monitored?.id ?? null,
+        countingLineId,
+        source: 'AI',
       },
-      include: {
-        camera: {
-          select: { name: true, location: true },
-        },
-      },
+      include: passageInclude,
     });
+    return { event, duplicate: false };
+  } catch (error) {
+    // Dois envios simultâneos do mesmo passageUid: o segundo perde a corrida.
+    if (data.passageUid && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      const existing = await prisma.accessEvent.findUniqueOrThrow({ where: { passageUid: data.passageUid }, include: passageInclude });
+      return { event: existing, duplicate: true };
+    }
+    throw error;
+  }
+}
 
-    // Transmite instantaneamente para todos os navegadores conectados
-    broadcastEvent('ACCESS_EVENT', event);
+function passageError(res: any, error: unknown) {
+  if (error instanceof z.ZodError) return res.status(400).json({ success: false, error: 'Dados inválidos', issues: error.issues });
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+    return res.status(422).json({ success: false, error: 'Câmera não cadastrada no backend' });
+  }
+  console.error('Erro ao registrar passagem:', error);
+  return res.status(500).json({ success: false, error: (error as Error).message });
+}
 
-    return res.status(201).json({ success: true, event });
-  } catch (error: any) {
-    console.error('Erro ao registrar evento de acesso:', error);
-    return res.status(400).json({ success: false, error: error.message });
+// Endpoint chamado pelo AI Service (Python) ao detectar cruzamento de linha
+eventsRouter.post('/', async (req, res) => {
+  try {
+    const data = createEventSchema.parse(req.body);
+    const { event, duplicate } = await recordPassage(data);
+    if (!duplicate) broadcastEvent('ACCESS_EVENT', event);
+    return res.status(duplicate ? 200 : 201).json({ success: true, duplicate, event });
+  } catch (error) {
+    return passageError(res, error);
+  }
+});
+
+// Lote enviado pela fila persistente da IA após uma queda de conexão.
+eventsRouter.post('/batch', async (req, res) => {
+  try {
+    const items = z.array(createEventSchema.required({ passageUid: true })).max(500).parse(req.body?.passages);
+    const results = [];
+    for (const item of items) {
+      try {
+        const { event, duplicate } = await recordPassage(item);
+        if (!duplicate) broadcastEvent('ACCESS_EVENT', event);
+        results.push({ passageUid: item.passageUid, status: duplicate ? 'duplicate' : 'created', id: event.id });
+      } catch (error) {
+        const fk = error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003';
+        results.push({ passageUid: item.passageUid, status: fk ? 'rejected' : 'error', error: (error as Error).message });
+      }
+    }
+    return res.json({ success: true, results });
+  } catch (error) {
+    return passageError(res, error);
   }
 });
 
@@ -181,24 +239,8 @@ eventsRouter.post('/people/:id/photo', upload.single('photo'), async (req, res) 
       data: { snapshotPath },
     });
 
-    if (updated.count === 0) {
-      // Se não havia eventos no banco, cria registro inicial com a foto do rosto
-      const firstCamera = await prisma.camera.findFirst();
-      if (firstCamera) {
-        await prisma.accessEvent.create({
-          data: {
-            cameraId: firstCamera.id,
-            trackerId: 1,
-            globalId: personId,
-            eventType: 'ENTRY',
-            confidence: 1.0,
-            snapshotPath,
-          },
-        });
-      }
-    }
-
-    return res.json({ success: true, snapshotPath });
+    // Não cria passagem quando a pessoa não tem registros: uma foto não é uma entrada.
+    return res.json({ success: true, snapshotPath, linkedPassages: updated.count });
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
   }
@@ -260,8 +302,9 @@ eventsRouter.post('/people/:id/mark-false-positive', async (req, res) => {
     fs.writeFileSync(datasetMetaFile, JSON.stringify(datasetMeta, null, 2), 'utf8');
 
     // 4. Remove todos os eventos registrados desta pessoa no banco de dados
+    // Passagens de eventos encerrados fazem parte do histórico e não são apagadas.
     const deleteResult = await prisma.accessEvent.deleteMany({
-      where: { globalId: personId },
+      where: { globalId: personId, OR: [{ eventId: null }, { event: { status: { not: 'CLOSED' } } }] },
     });
 
     // 5. Notifica o ai-service para purgar a pessoa da memória em tempo real
@@ -289,8 +332,9 @@ eventsRouter.post('/people/:id/mark-false-positive', async (req, res) => {
 eventsRouter.delete('/people/:id', async (req, res) => {
   try {
     const personId = req.params.id;
+    // Passagens de eventos encerrados fazem parte do histórico e não são apagadas.
     const deleteResult = await prisma.accessEvent.deleteMany({
-      where: { globalId: personId },
+      where: { globalId: personId, OR: [{ eventId: null }, { event: { status: { not: 'CLOSED' } } }] },
     });
     try {
       await fetch(`${config.aiServiceUrl}/tracking/people/${encodeURIComponent(personId)}/remove`, {
@@ -307,7 +351,13 @@ eventsRouter.delete('/people/:id', async (req, res) => {
 // Limpar todos os eventos e reiniciar contadores da sessão
 eventsRouter.post('/clear-test-data', async (_req, res) => {
   try {
-    const deleteResult = await prisma.accessEvent.deleteMany({});
+    // Só apaga passagens de teste feitas fora de eventos monitorados.
+    // O histórico de eventos (em andamento ou encerrados) nunca é apagado aqui.
+    const deleteResult = await prisma.accessEvent.deleteMany({ where: { eventId: null } });
+    if (await getActiveEvent()) {
+      return res.json({ success: true, deletedCount: deleteResult.count, trackingReset: false,
+        note: 'Há um evento em andamento: o rastreamento não foi reiniciado.' });
+    }
     try {
       await fetch(`${config.aiServiceUrl}/tracking/reset`, { method: 'POST' });
     } catch {}

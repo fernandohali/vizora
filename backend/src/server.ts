@@ -3,6 +3,7 @@ import { app } from './app.js';
 import { config } from './config/index.js';
 import { initWebSocket } from './websocket/socket.js';
 import { prisma } from './services/prisma.js';
+import { startOccupancySampler } from './services/occupancySampler.js';
 
 const server = http.createServer(app);
 
@@ -28,12 +29,18 @@ server.listen(config.port, async () => {
   console.log(`[UEFlux IA Backend] Servidor rodando na porta ${config.port}`);
   console.log(`[UEFlux IA Backend] Snapshots em: ${config.snapshotsDir}`);
   await initDatabase();
+  startOccupancySampler();
   const retentionHours = Number(process.env.GLOBAL_ID_RETENTION_HOURS ?? '24');
   if (Number.isFinite(retentionHours) && retentionHours > 0) {
     const clearExpiredIds = async () => {
       try {
+        // Retenção dos IDs internos: nunca apaga durante um evento em andamento.
         await prisma.accessEvent.updateMany({
-          where: { globalId: { not: null }, timestamp: { lt: new Date(Date.now() - retentionHours * 3600000) } },
+          where: {
+            globalId: { not: null },
+            timestamp: { lt: new Date(Date.now() - retentionHours * 3600000) },
+            OR: [{ eventId: null }, { event: { status: 'CLOSED' } }],
+          },
           data: { globalId: null },
         });
       } catch (error) {

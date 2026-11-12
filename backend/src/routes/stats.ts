@@ -1,41 +1,83 @@
 import { Router } from 'express';
 import { prisma } from '../services/prisma.js';
+import { computeCoverage, computeTotals, getActiveEvent } from '../services/monitoring.js';
+import { DEFAULT_TIMEZONE, startOfLocalDay } from '../services/timezone.js';
 
 export const statsRouter = Router();
 
+// Indicadores do painel. Com evento em andamento, tudo é do evento; sem
+// evento, mostra o dia local (fuso do evento/servidor configurado), nunca UTC.
 statsRouter.get('/realtime', async (req, res) => {
   try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const requestedId = typeof req.query.eventId === 'string' ? req.query.eventId : null;
+    const event = requestedId
+      ? await prisma.monitoredEvent.findUnique({ where: { id: requestedId } })
+      : await getActiveEvent();
+    if (requestedId && !event) return res.status(404).json({ error: 'Evento não encontrado' });
 
-    const [entriesCount, exitsCount, onlineCameras, totalCameras, uniqueGroups] = await Promise.all([
-      prisma.accessEvent.count({
-        where: { eventType: 'ENTRY', timestamp: { gte: today } },
-      }),
-      prisma.accessEvent.count({
-        where: { eventType: 'EXIT', timestamp: { gte: today } },
-      }),
-      prisma.camera.count({
-        where: { status: 'ONLINE', enabled: true },
-      }),
-      prisma.camera.count({
-        where: { enabled: true },
-      }),
-      prisma.accessEvent.groupBy({
-        by: ['globalId'],
-        where: { timestamp: { gte: today }, globalId: { not: null } },
-      }),
+    const coverage = await computeCoverage(event && event.status === 'ACTIVE' ? event : null);
+
+    if (event) {
+      const totals = await computeTotals(event);
+      const dayStart = startOfLocalDay(new Date(), event.timezone);
+      const [entriesToday, exitsToday] = await Promise.all([
+        prisma.accessEvent.count({ where: { eventId: event.id, eventType: 'ENTRY', timestamp: { gte: dayStart } } }),
+        prisma.accessEvent.count({ where: { eventId: event.id, eventType: 'EXIT', timestamp: { gte: dayStart } } }),
+      ]);
+      return res.json({
+        scope: 'event',
+        event: { id: event.id, name: event.name, status: event.status, timezone: event.timezone, startedAt: event.startedAt, closedAt: event.closedAt },
+        // Campos antigos mantidos para o painel atual
+        totalEntries: totals.entries,
+        totalExits: totals.exits,
+        uniquePeople: totals.distinctPeopleWithPassage,
+        estimatedOccupancy: totals.estimatedOccupancy,
+        onlineCameras: coverage.activeCameras,
+        totalCameras: coverage.totalCameras,
+        // Campos novos
+        entriesToday,
+        exitsToday,
+        initialOccupancy: event.initialOccupancy,
+        adjustments: totals.adjustments,
+        occupancy: {
+          value: totals.estimatedOccupancy,
+          kind: 'estimate',
+          reliable: coverage.exitCoverage && coverage.offlinePortals.length === 0,
+          formula: 'ocupação inicial + entradas - saídas + ajustes',
+        },
+        coverage,
+        lastUpdated: new Date().toISOString(),
+      });
+    }
+
+    const timezone = DEFAULT_TIMEZONE;
+    const dayStart = startOfLocalDay(new Date(), timezone);
+    const [entries, exits, uniqueGroups] = await Promise.all([
+      prisma.accessEvent.count({ where: { eventType: 'ENTRY', timestamp: { gte: dayStart } } }),
+      prisma.accessEvent.count({ where: { eventType: 'EXIT', timestamp: { gte: dayStart } } }),
+      prisma.accessEvent.groupBy({ by: ['globalId'], where: { timestamp: { gte: dayStart }, globalId: { not: null } } }),
     ]);
-
-    const estimatedOccupancy = Math.max(0, entriesCount - exitsCount);
-
+    const estimate = Math.max(0, entries - exits);
     return res.json({
-      totalEntries: entriesCount,
-      totalExits: exitsCount,
+      scope: 'day',
+      event: null,
+      timezone,
+      dayStart: dayStart.toISOString(),
+      totalEntries: entries,
+      totalExits: exits,
       uniquePeople: uniqueGroups.length,
-      estimatedOccupancy,
-      onlineCameras,
-      totalCameras,
+      estimatedOccupancy: estimate,
+      onlineCameras: coverage.activeCameras,
+      totalCameras: coverage.totalCameras,
+      entriesToday: entries,
+      exitsToday: exits,
+      occupancy: {
+        value: estimate,
+        kind: 'estimate',
+        reliable: false,
+        formula: 'entradas - saídas do dia (sem evento em andamento, sem ocupação inicial)',
+      },
+      coverage,
       lastUpdated: new Date().toISOString(),
     });
   } catch (error: any) {
