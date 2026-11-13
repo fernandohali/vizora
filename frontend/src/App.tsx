@@ -223,6 +223,7 @@ function App() {
   );
   const presenceActive = Boolean(presence && presence.cameras_with_presence > 0);
   const eventPeople = presenceActive ? presence!.total : visiblePeople;
+  const displayedOccupancy = presenceActive ? Math.max(siteOccupancy, eventPeople) : siteOccupancy;
   const portalCameraList = portalList.map(({ id, name, location }) => {
     const existing = cameras.find(camera => camera.id === id);
     return {
@@ -370,7 +371,7 @@ function App() {
         {/* VIEW 1: CÂMERAS - Sem o painel de fluxo, apenas as câmeras */}
         {isCamerasView && (
           <div className="content-wrap" id="cameras">
-            <CameraWall cameras={allCameraList} sidebarCollapsed={sidebarCollapsed} />
+            <CameraWall cameras={allCameraList} sidebarCollapsed={sidebarCollapsed} eventPeople={eventPeople} occupancyEstimate={displayedOccupancy} presenceConfirmed={presenceActive} />
             <footer className="page-footer">
               <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
@@ -505,8 +506,10 @@ function App() {
               />
               <MetricCard
                 label="Ocupação estimada"
-                value={formatNumber(siteOccupancy)}
-                note={occupancyReport && occupancyReport.site.peak > 0
+                value={formatNumber(displayedOccupancy)}
+                note={presenceActive && eventPeople > siteOccupancy
+                  ? 'Mínimo confirmado nas câmeras agora'
+                  : occupancyReport && occupancyReport.site.peak > 0
                   ? `Pico ${occupancyReport.scope.kind === 'event' ? 'do evento' : 'hoje'}: ${formatNumber(occupancyReport.site.peak)}${occupancyReport.site.peakAt ? ` às ${new Date(occupancyReport.site.peakAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}`
                   : 'Entradas − saídas pelos portões'}
                 icon={<Activity size={19} />}

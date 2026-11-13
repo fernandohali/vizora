@@ -71,6 +71,7 @@ export function OccupancyOverview({ report, visiblePeople, confirmedPresence = f
     return <div className="occ-loading">Carregando ocupação…</div>;
   }
   const { site, areas } = report;
+  const displayedOccupancy = confirmedPresence ? Math.max(site.value, visiblePeople) : site.value;
   const warnings = [...site.warnings, ...areas.flatMap((a) => a.warnings.map((w) => `${a.label}: ${w}`))];
 
   const submitCorrection = async () => {
@@ -105,20 +106,22 @@ export function OccupancyOverview({ report, visiblePeople, confirmedPresence = f
   return (
     <div className="occ">
       <div className="occupancy-summary">
-        <strong>{n(site.value)}</strong>
-        <span>{site.value === 1 ? 'pessoa no local' : 'pessoas no local'} <em className="occ-kind">estimativa</em></span>
+        <strong>{n(displayedOccupancy)}</strong>
+        <span>{displayedOccupancy === 1 ? 'pessoa no local' : 'pessoas no local'} <em className="occ-kind">estimativa</em></span>
       </div>
       <div className="occupancy-context">
         <span className="occupancy-context-line" />
         <span>
-          Pico {report.scope.kind === 'event' ? 'do evento' : 'de hoje'}: <b>{n(site.peak)}</b>{site.peakAt ? ` às ${hhmm(site.peakAt)}` : ''}
+          Pico pelas passagens {report.scope.kind === 'event' ? 'do evento' : 'de hoje'}: <b>{n(site.peak)}</b>{site.peakAt ? ` às ${hhmm(site.peakAt)}` : ''}
           {' · '}{n(visiblePeople)} {confirmedPresence
             ? (visiblePeople === 1 ? 'pessoa confirmada' : 'pessoas confirmadas')
             : (visiblePeople === 1 ? 'pessoa visível' : 'pessoas visíveis')} nas câmeras agora
         </span>
       </div>
       <div className="occ-formula">
-        {site.configured
+        {confirmedPresence && visiblePeople > site.value
+          ? 'Mínimo confirmado nas câmeras agora; as passagens do portão indicam um valor menor.'
+          : site.configured
           ? `Entradas − saídas pelos portões do local${site.lastSetAt ? `, a partir da correção das ${hhmm(site.lastSetAt)}` : ' desde 00:00'}.`
           : 'Nenhum portão do local definido: somando todas as câmeras.'}
       </div>

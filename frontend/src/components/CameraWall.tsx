@@ -215,7 +215,13 @@ function EditCameraModal({
   );
 }
 
-export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[]; sidebarCollapsed: boolean }) {
+export function CameraWall({ cameras, sidebarCollapsed, eventPeople, occupancyEstimate, presenceConfirmed }: {
+  cameras: CameraInfo[];
+  sidebarCollapsed: boolean;
+  eventPeople: number;
+  occupancyEstimate: number;
+  presenceConfirmed: boolean;
+}) {
   const [camStatus, setCamStatus] = useState<Record<string, CamStatus>>({});
   const [globalStats, setGlobalStats] = useState<{ totalEntries: number; totalExits: number; estimatedOccupancy?: number } | null>(null);
   const [tracking, setTracking] = useState<{ unique_people: number; estimated_occupancy: number; duplicates_avoided: number; uncertain_associations: unknown[] } | null>(null);
@@ -507,10 +513,10 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
           <div className="camera-summary">
             <MetricCard label="Câmeras cadastradas" value={visibleCameras.length} note={`${visibleCameras.filter((c) => !isEnabled(c)).length} desligada(s)`} icon={<Camera size={19} />} tone="blue" trend="CADASTRADAS" />
             <MetricCard label="Em monitoramento" value={Object.values(camStatus).filter((s) => s.running).length} note="Sinal ativo e processamento" icon={<Video size={19} />} tone="mint" trend="MONITORAMENTO" />
-            <MetricCard label="Pessoas visíveis" value={Object.values(camStatus).reduce((acc, s) => acc + (s.people_visible ?? 0), 0)} note="Detecções nas câmeras ativas" icon={<Users size={19} />} tone="blue" trend="AO VIVO" />
+            <MetricCard label={presenceConfirmed ? 'Pessoas no evento agora' : 'Pessoas visíveis'} value={eventPeople} note={presenceConfirmed ? 'Confirmadas nas câmeras ativas' : 'Detecções nas câmeras ativas'} icon={<Users size={19} />} tone="blue" trend="AO VIVO" />
             <MetricCard label="Entradas hoje" value={globalStats?.totalEntries ?? Object.values(camStatus).reduce((acc, s) => acc + (s.entries ?? 0), 0)} note="Eventos persistidos no sistema" icon={<ArrowDownLeft size={19} />} tone="orange" trend="ENTRADAS" />
             <MetricCard label="Pessoas únicas na sessão" value={tracking?.unique_people ?? '—'} note="IDs globais estimados" icon={<Users size={19} />} tone="blue" trend="ESTIMATIVA" />
-            <MetricCard label="Ocupação estimada" value={Math.max(Object.values(camStatus).reduce((acc, s) => acc + (s.people_visible ?? 0), 0), globalStats?.estimatedOccupancy ?? tracking?.estimated_occupancy ?? 0)} note="Pessoas estimadas no local" icon={<Activity size={19} />} tone="mint" trend="AO VIVO" />
+            <MetricCard label="Ocupação estimada" value={occupancyEstimate} note={presenceConfirmed ? 'Ao menos as pessoas confirmadas nas câmeras' : 'Passagens pelos portões do local'} icon={<Activity size={19} />} tone="mint" trend="AO VIVO" />
           </div>
 
           {powerError && (
