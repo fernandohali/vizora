@@ -24,6 +24,7 @@ import supervision as sv
 from app.vision.portal_counter import (DirectionalGate, DEFAULT_ENTRY, DEFAULT_CONFIRM,
                                        within_quad, signed_distance, midpoint, segment_position)
 from app.vision.global_tracking import AppearanceEncoder
+from app.vision.batch_inference import batch_inference_enabled, get_shared_engine
 from app.vision.passage_rules import LineConfig, PassageEvaluator
 from app.vision.heatmap import HEATMAP
 
@@ -225,7 +226,8 @@ class PortalWorker:
         self.static_tracks = set()
         self.skipped_frames = 0
         self.frame_age_ms = 0
-        self.snapshots_dir = Path(os.getenv("SNAPSHOTS_DIR", "/app/data/snapshots"))
+        self.batch_engine = None  # motor de lote compartilhado (UEFLUX_BATCH_INFERENCE=1)
+        self.snapshots_dir =Path(os.getenv("SNAPSHOTS_DIR", "/app/data/snapshots"))
         try:
             self.snapshots_dir.mkdir(parents=True, exist_ok=True)
         except Exception:
@@ -305,6 +307,7 @@ class PortalWorker:
                 "decoder_acceleration": self.decoder_acceleration,
                 "processing_resolution": self.processing_resolution,
                 "model_speed_ms": self.model_speed,
+                "batch_inference": self.batch_engine.stats() if self.batch_engine is not None else None,
                 "raw_detections": self.raw_detections,
                 "filtered_detections": self.filtered_detections,
                 "appearance_provider": self.appearance_provider,
@@ -460,7 +463,14 @@ class PortalWorker:
     def _loop(self):
         reader = None
         try:
-            model = YOLO(self.model_name)
+            model = None
+            if batch_inference_enabled(self.device):
+                # Um único modelo na GPU para todas as câmeras, em microbatches.
+                self.batch_engine = get_shared_engine(self.model_name, self.device, self.inference_size,
+                                                      half=self.device != "cpu")
+            else:
+                self.batch_engine = None
+                model = YOLO(self.model_name)
             try:
                 self.encoder = AppearanceEncoder()
                 self.appearance_provider = self.encoder.provider
@@ -541,15 +551,22 @@ class PortalWorker:
                             self.frame_times.append(time.monotonic())
                             self.people_visible = 0
                     continue
-                result = model(img, classes=[0], conf=max(0.32, self.confidence),
-                               imgsz=self.inference_size, device=self.device,
-                               half=self.device != "cpu", verbose=False)[0]
+                confidence = max(0.32, self.confidence)
+                if self.batch_engine is not None:
+                    result = self.batch_engine.infer(img, confidence)
+                else:
+                    result = model(img, classes=[0], conf=confidence,
+                                   imgsz=self.inference_size, device=self.device,
+                                   half=self.device != "cpu", verbose=False)[0]
                 self.model_speed = {
                     key: round(float(value), 1)
                     for key, value in (result.speed or {}).items()
                 }
                 self.raw_detections = len(result.boxes) if result.boxes is not None else 0
-                if self.inference_provider == "aguardando inferência":
+                if self.inference_provider == "aguardando inferência" and self.batch_engine is not None:
+                    self.inference_provider = (f"CUDA {torch.cuda.get_device_name(self.device)} "
+                                               f"(FP16, lote até {self.batch_engine.max_batch})")
+                elif self.inference_provider == "aguardando inferência":
                     predictor_model = getattr(getattr(model, "predictor", None), "model", None)
                     backend = getattr(predictor_model, "backend", None)
                     session = getattr(backend, "session", None)
@@ -559,7 +576,7 @@ class PortalWorker:
                     else:
                         self.inference_provider = providers[0] if providers else (
                             "OpenVINO CPU" if self.model_name.rstrip("/").endswith("_openvino_model") else "PyTorch CPU")
-                if not model_tuned:
+                if not model_tuned and model is not None:
                     limit_openvino_threads(model, self.model_name)
                     model_tuned = True
                 detections = sv.Detections.from_ultralytics(result)
