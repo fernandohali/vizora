@@ -563,10 +563,18 @@ a.rep-export{text-decoration:none}
 .rep-chart-bars{display:flex;align-items:stretch;gap:3px;height:150px;overflow-x:auto}
 .rep-bucket{flex:1 0 12px;display:flex;flex-direction:column;min-width:12px}
 .rep-bars{flex:1;display:flex;align-items:flex-end;justify-content:center;gap:1px;border-bottom:1px solid #22344a}
-.rep-bars span{width:45%;max-width:12px;min-height:0;border-radius:2px 2px 0 0}
+.rep-bars span{position:relative;width:45%;max-width:12px;min-height:0;border-radius:2px 2px 0 0}
+.rep-chart.with-values .rep-chart-bars{height:190px}
+.rep-chart.with-values .rep-bars{gap:4px}
+.rep-chart.with-values .rep-bars span{max-width:34px}
+.rep-bars span em{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:3px;font-style:normal;font-size:11px;font-weight:600;line-height:1;white-space:nowrap}
+.rep-bars .in em{color:#5fd4b1}
+.rep-bars .out em{color:#efaa75}
+.rep-legend b{color:#d7e0ea;font-weight:600}
 .rep-bars .in,.rep-legend i.in{background:#5fd4b1}
 .rep-bars .out,.rep-legend i.out{background:#efaa75}
 .rep-bucket small{height:14px;margin-top:4px;font-size:9px;color:#748599;text-align:center;white-space:nowrap}
+.rep-chart.with-values .rep-bucket small{font-size:11px;color:#9fb0c3}
 .rep-legend{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:10px;color:#8291a4}
 .rep-legend i{display:inline-block;width:9px;height:9px;border-radius:2px}
 .rep-legend i.out{margin-left:8px}

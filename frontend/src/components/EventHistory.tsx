@@ -90,28 +90,51 @@ function query(params: Record<string, string | number | undefined>) {
   return q.toString();
 }
 
-/** Barras de entradas e saídas por hora (até 2 dias) ou por dia. */
+/**
+ * Por hora: mostra só o trecho com movimento (primeira à última hora com
+ * passagens, com uma hora de folga de cada lado), para as barras ficarem largas
+ * e legíveis. Por dia: mostra todos os dias, porque um dia zerado é informação.
+ */
+function trimHourly<T extends { entries: number; exits: number }>(buckets: T[], padding = 1): T[] {
+  const busy = buckets.map((b, i) => (b.entries + b.exits > 0 ? i : -1)).filter((i) => i >= 0);
+  if (busy.length === 0) return buckets;
+  return buckets.slice(Math.max(0, busy[0] - padding), Math.min(buckets.length, busy[busy.length - 1] + padding + 1));
+}
+
+/** Barras de entradas e saídas por hora (até 2 dias) ou por dia, com a quantidade em cada barra. */
 function FlowBars({ report }: { report: Report }) {
   const byHour = report.daily.length <= 2;
-  const buckets = byHour
+  const all = byHour
     ? report.hourly.map((h) => ({ key: h.hour, label: `${h.hour.slice(11, 13)}h`, sub: report.daily.length > 1 ? brDate(h.hour.slice(0, 10)) : '', entries: h.entries, exits: h.exits }))
     : report.daily.map((d) => ({ key: d.date, label: brDate(d.date), sub: '', entries: d.entries, exits: d.exits }));
+  const buckets = byHour ? trimHourly(all) : all;
+  const trimmed = buckets.length < all.length;
   const max = Math.max(1, ...buckets.map((b) => Math.max(b.entries, b.exits)));
-  const every = buckets.length > 31 ? Math.ceil(buckets.length / 24) : byHour ? 3 : 1;
+  const every = buckets.length > 31 ? Math.ceil(buckets.length / 24) : byHour && buckets.length > 12 ? 3 : 1;
+  const showValues = buckets.length <= 31;
+  const totalIn = buckets.reduce((sum, b) => sum + b.entries, 0);
+  const totalOut = buckets.reduce((sum, b) => sum + b.exits, 0);
+  // 85% deixa espaço para o número em cima da barra mais alta.
+  const height = (value: number) => `${(value / max) * 85}%`;
   return (
-    <div className="rep-chart" role="img" aria-label={`Entradas e saídas por ${byHour ? 'hora' : 'dia'}`}>
+    <div className={`rep-chart${showValues ? ' with-values' : ''}`} role="img"
+      aria-label={`Entradas e saídas por ${byHour ? 'hora' : 'dia'}: ${totalIn} entradas e ${totalOut} saídas`}>
       <div className="rep-chart-bars">
         {buckets.map((b, i) => (
           <div key={b.key} className="rep-bucket" title={`${b.sub ? `${b.sub} ` : ''}${b.label}: ${b.entries} entradas, ${b.exits} saídas`}>
             <div className="rep-bars">
-              <span className="in" style={{ height: `${(b.entries / max) * 100}%` }} />
-              <span className="out" style={{ height: `${(b.exits / max) * 100}%` }} />
+              <span className="in" style={{ height: height(b.entries) }}>{showValues && b.entries > 0 && <em>{n(b.entries)}</em>}</span>
+              <span className="out" style={{ height: height(b.exits) }}>{showValues && b.exits > 0 && <em>{n(b.exits)}</em>}</span>
             </div>
-            <small>{i % every === 0 ? b.label : ''}</small>
+            <small>{i % every === 0 ? `${b.sub && byHour ? `${b.sub} ` : ''}${b.label}` : ''}</small>
           </div>
         ))}
       </div>
-      <div className="rep-legend"><i className="in" /> Entradas <i className="out" /> Saídas <span>Máximo: {n(max)} por {byHour ? 'hora' : 'dia'}</span></div>
+      <div className="rep-legend">
+        <i className="in" /> Entradas: <b>{n(totalIn)}</b>
+        <i className="out" /> Saídas: <b>{n(totalOut)}</b>
+        <span>{trimmed ? 'Só horas com movimento · ' : ''}Máximo: {n(max)} por {byHour ? 'hora' : 'dia'}</span>
+      </div>
     </div>
   );
 }
