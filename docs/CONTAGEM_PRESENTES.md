@@ -19,8 +19,28 @@ Uma varredura por segundo, em três etapas:
    maior (`yolo26m`) analisa o recorte com contexto em volta e precisa concordar.
    Recusados são checados de novo a cada 5 s.
 
-Uma pessoa confirmada continua contando por até 12 s sem ser vista (alguém
-encoberto por outra pessoa), depois sai da conta.
+Quem está parado e some de vista (encoberto por outra pessoa) continua contando
+por até 12 s. Quem estava andando e some sai da conta em 3 s, e o rastro que
+deixa para trás (a mesma pessoa vira um candidato novo mais à frente) não soma
+duas vezes.
+
+A varredura roda numa thread própria por câmera: o vídeo nunca espera por ela.
+
+## Pessoas no evento
+`GET /presence` (IA) soma os presentes confirmados de todas as câmeras:
+
+```json
+{"total": 43, "cameras_counted": 5, "cameras": [{"camera_id": "cam-extra-70d7", "people_present": 31, "in_total": true, "reason": null}]}
+```
+
+Ficam fora do total: câmera sem vídeo, câmera sem varredura nos últimos 10 s e
+as listadas em `UEFLUX_PRESENCE_TOTAL_EXCLUDE`. **A soma conta duas vezes quem
+aparece em duas câmeras ao mesmo tempo**: se duas câmeras olham a mesma área,
+coloque uma delas em `UEFLUX_PRESENCE_TOTAL_EXCLUDE`.
+
+O painel mostra o total no cartão **"Pessoas no evento agora"** e na ocupação
+("N pessoas confirmadas nas câmeras agora"); o mosaico mostra os presentes de
+cada câmera. Com a IA sem `/presence`, o painel volta às detecções visíveis.
 
 ## Ligar
 Os pesos ficam em `ai-service/models` (fora do Git):
@@ -32,7 +52,7 @@ cp yolo26s.pt yolo26m.pt ai-service/models/
 No `docker-compose.override.yml`, no `ai-service`:
 
 ```yaml
-      UEFLUX_PRESENCE_CAMERAS: "cam-extra-70d7"   # câmeras separadas por vírgula
+      UEFLUX_PRESENCE_CAMERAS: "all"   # todas; ou câmeras separadas por vírgula
 ```
 
 Com isso o vídeo da câmera mostra `PRESENTES: N` e caixas finas nas pessoas
@@ -50,7 +70,10 @@ Se a contagem de presentes falhar, a contagem de passagens continua normal.
 | `UEFLUX_PRESENCE_MIN_HITS` / `_WINDOW` | `3` / `5` | persistência |
 | `UEFLUX_PRESENCE_TRUST_CONF` | `0.6` | confiança que dispensa o segundo modelo |
 | `UEFLUX_PRESENCE_VERIFY_CONF` | `0.3` | confiança mínima do segundo modelo |
-| `UEFLUX_PRESENCE_FORGET_SECONDS` | `12` | tempo até tirar quem sumiu |
+| `UEFLUX_PRESENCE_FORGET_SECONDS` | `12` | tempo até tirar quem sumiu parado |
+| `UEFLUX_PRESENCE_MOBILE_FORGET_SECONDS` | `3` | tempo até tirar quem sumiu andando |
+| `UEFLUX_PRESENCE_CONTAIN` | `0.85` | junta caixas quase toda uma dentro da outra |
+| `UEFLUX_PRESENCE_TOTAL_EXCLUDE` | vazio | câmeras fora do total do evento |
 
 ## Avaliar
 Grava 20 s da câmera e mostra a contagem a cada varredura; o último quadro sai

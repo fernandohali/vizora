@@ -66,11 +66,14 @@ def main():
         s = monitor.stats()
         print(f"varredura {done:2}: detectadas={s['detections_last_scan']:3} confirmadas={s['confirmed']:3} "
               f"aguardando={s['pending']:3} recusadas={s['rejected']:3} tempo={s['scan_ms']:6.1f} ms")
+    counted = {id(c) for c in monitor.counter.confirmed()}
     for cand in monitor.counter.candidates:
+        # cinza = confirmada que não conta agora (rastro de quem andou)
+        color = (150, 150, 150) if cand.state == "confirmed" and id(cand) not in counted else COLORS[cand.state]
         x1, y1, x2, y2 = (int(v) for v in cand.box)
-        cv2.rectangle(frame, (x1, y1), (x2, y2), COLORS[cand.state], 2)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
         cv2.putText(frame, f"{cand.max_conf:.2f}", (x1, max(10, y1 - 3)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, COLORS[cand.state], 1)
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1)
     s = monitor.stats()
     cv2.rectangle(frame, (0, frame.shape[0] - 40), (frame.shape[1], frame.shape[0]), (0, 0, 0), -1)
     cv2.putText(frame, f"PRESENTES: {s['confirmed']}  recusadas: {s['rejected']}  aguardando: {s['pending']}",

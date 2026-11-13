@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.vision.pipeline import CameraStreamWorker
 from app.vision.portal_worker import PortalWorker
+from app.vision.presence import presence_total_excluded, summarize_presence
 from app.vision.portal_counter import validate_lines, DEFAULT_ENTRY, DEFAULT_CONFIRM
 from app.vision.global_tracking import tracker_from_env
 from app.vision.passage_rules import LineConfig
@@ -447,6 +448,15 @@ def health():
 @app.get("/cameras")
 def list_cameras():
     return [worker.metrics() for worker in portal_workers.values()]
+
+
+@app.get("/presence")
+def presence_total():
+    """Pessoas no evento agora: soma dos presentes confirmados em cada câmera
+    (UEFLUX_PRESENCE_CAMERAS). Câmeras sem vídeo ou sem varredura recente ficam
+    fora do total; UEFLUX_PRESENCE_TOTAL_EXCLUDE tira câmeras que olham a mesma área."""
+    return summarize_presence([worker.metrics() for worker in list(portal_workers.values())],
+                              excluded=presence_total_excluded())
 
 
 @app.get("/cameras/{camera_id}")

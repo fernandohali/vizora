@@ -54,9 +54,11 @@ async function send(path: string, method: string, body: unknown) {
  * das passagens gravadas (não soma nada localmente, então recarregar a página
  * ou reiniciar a IA não muda o número).
  */
-export function OccupancyOverview({ report, visiblePeople, onChanged }: {
+export function OccupancyOverview({ report, visiblePeople, confirmedPresence = false, onChanged }: {
   report: OccupancyReport | undefined;
   visiblePeople: number;
+  /** true quando visiblePeople vem da contagem de presentes (pessoas confirmadas). */
+  confirmedPresence?: boolean;
   onChanged: () => void;
 }) {
   const [mode, setMode] = useState<'none' | 'correct' | 'config'>('none');
@@ -110,7 +112,9 @@ export function OccupancyOverview({ report, visiblePeople, onChanged }: {
         <span className="occupancy-context-line" />
         <span>
           Pico {report.scope.kind === 'event' ? 'do evento' : 'de hoje'}: <b>{n(site.peak)}</b>{site.peakAt ? ` às ${hhmm(site.peakAt)}` : ''}
-          {' · '}{n(visiblePeople)} {visiblePeople === 1 ? 'pessoa visível' : 'pessoas visíveis'} nas câmeras agora
+          {' · '}{n(visiblePeople)} {confirmedPresence
+            ? (visiblePeople === 1 ? 'pessoa confirmada' : 'pessoas confirmadas')
+            : (visiblePeople === 1 ? 'pessoa visível' : 'pessoas visíveis')} nas câmeras agora
         </span>
       </div>
       <div className="occ-formula">

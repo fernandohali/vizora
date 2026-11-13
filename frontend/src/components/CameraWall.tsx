@@ -45,6 +45,8 @@ type CamStatus = {
   running: boolean;
   status: string;
   people_visible: number;
+  /** Presentes confirmados (inclui sentados); null quando a câmera não conta presentes. */
+  people_present?: number | null;
   entries: number;
   exits: number;
   passages?: number;
@@ -645,7 +647,7 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
                           <div className="camera-overlay">
                             <div className="overlay-left">
                               <span className="label">Pessoas</span>
-                              <span className="value">{st?.people_visible ?? 0}</span>
+                              <span className="value">{st?.people_present ?? st?.people_visible ?? 0}</span>
                             </div>
                             <div className="overlay-right">
                               {optionsFor(cam.id).counting ? (
@@ -782,9 +784,9 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
                 <div className="detail-metric-card">
                   <div className="metric-meta">
                     <span className="metric-icon-small blue"><Users size={14} /></span>
-                    <span className="label">Pessoas visíveis</span>
+                    <span className="label">{activeStatus?.people_present != null ? 'Pessoas presentes' : 'Pessoas visíveis'}</span>
                   </div>
-                  <div className="value">{activeStatus?.people_visible ?? 0}</div>
+                  <div className="value">{activeStatus?.people_present ?? activeStatus?.people_visible ?? 0}</div>
                 </div>
                 <div className="detail-metric-card">
                   <div className="metric-meta">

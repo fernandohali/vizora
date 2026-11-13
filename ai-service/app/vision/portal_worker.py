@@ -25,7 +25,7 @@ from app.vision.portal_counter import (DirectionalGate, DEFAULT_ENTRY, DEFAULT_C
                                        within_quad, signed_distance, midpoint, segment_position)
 from app.vision.global_tracking import AppearanceEncoder
 from app.vision.batch_inference import batch_inference_enabled, get_shared_engine
-from app.vision.presence import PresenceMonitor, presence_cameras
+from app.vision.presence import PresenceMonitor, presence_enabled_for
 from app.vision.passage_rules import LineConfig, PassageEvaluator
 from app.vision.heatmap import HEATMAP
 
@@ -313,7 +313,7 @@ class PortalWorker:
                 "batch_inference": self.batch_engine.stats() if self.batch_engine is not None else None,
                 "people_present": self.presence.count if self.presence is not None else None,
                 "presence": self.presence.stats() if self.presence is not None else None,
-                "presence_error": self.presence_error,
+                "presence_error": self.presence_error or (self.presence.last_error if self.presence is not None else None),
                 "raw_detections": self.raw_detections,
                 "filtered_detections": self.filtered_detections,
                 "appearance_provider": self.appearance_provider,
@@ -477,10 +477,10 @@ class PortalWorker:
             else:
                 self.batch_engine = None
                 model = YOLO(self.model_name)
-            if self.camera_id in presence_cameras():
+            if presence_enabled_for(self.camera_id):
                 # Falha aqui não derruba a câmera: a contagem de passagens segue normal.
                 try:
-                    self.presence = PresenceMonitor.from_env(self.device)
+                    self.presence = PresenceMonitor.from_env(self.device).start()
                     self.presence_error = None
                 except Exception as exc:
                     self.presence = None
@@ -565,12 +565,8 @@ class PortalWorker:
                             self.frame_times.append(time.monotonic())
                             self.people_visible = 0
                     continue
-                if self.presence is not None and self.presence.due(time.monotonic()):
-                    try:
-                        self.presence.scan(img)
-                        self.presence_error = None
-                    except Exception as exc:
-                        self.presence_error = f"{type(exc).__name__}: {exc}"
+                if self.presence is not None:
+                    self.presence.offer(img)  # varre em segundo plano, uma vez por intervalo
                 confidence = max(0.32, self.confidence)
                 if self.batch_engine is not None:
                     result = self.batch_engine.infer(img, confidence)
@@ -891,6 +887,8 @@ class PortalWorker:
             self.status = "error"
             self.error = str(exc)
         finally:
+            if self.presence is not None:
+                self.presence.stop()
             if reader is not None:
                 reader.close()
             if self.global_tracker is not None:

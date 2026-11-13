@@ -4,13 +4,15 @@ Execução dentro da pasta ai-service:
     python -m unittest discover -s tests -v
 """
 import os
+import threading
 import unittest
 from unittest import mock
 
 import numpy as np
 
 from app.vision.presence import (
-    PresenceCounter, merge_boxes, presence_cameras, tile_grid, touches_inner_edge,
+    PresenceCounter, PresenceMonitor, merge_boxes, presence_cameras, presence_enabled_for,
+    summarize_presence, tile_grid, touches_inner_edge,
 )
 
 SEATED = [100, 200, 160, 320]
@@ -146,6 +148,31 @@ class TestPresenceCounter(unittest.TestCase):
         scans(counter, [[]] * 6, start=now)  # saiu
         self.assertEqual(counter.count, 0)
 
+    def test_walker_trail_does_not_count_twice(self):
+        # Pessoa anda rápido perto da câmera: entre varreduras pula mais que a própria
+        # largura, vira candidato novo; o antigo (confirmado) não pode somar.
+        counter = PresenceCounter(window=5, min_hits=3, mobile_forget_seconds=3)
+        frames = [[([100, 200, 160, 320], 0.9)], [([100, 220, 160, 340], 0.9)], [([100, 240, 160, 360], 0.9)],
+                  [([100, 300, 160, 420], 0.9)], [([100, 305, 160, 425], 0.9)], [([100, 310, 160, 430], 0.9)]]
+        scans(counter, frames)
+        self.assertEqual(len([c for c in counter.candidates if c.state == "confirmed"]), 2)  # rastro + atual
+        self.assertEqual(counter.count, 1)
+
+    def test_walker_who_left_stops_counting_fast(self):
+        counter = PresenceCounter(window=5, min_hits=3, forget_seconds=12, mobile_forget_seconds=3)
+        frames = [[([100 + 15 * i, 200, 160 + 15 * i, 320], 0.9)] for i in range(4)]
+        now = scans(counter, frames)
+        self.assertEqual(counter.count, 1)
+        scans(counter, [[]] * 4, start=now)  # saiu do quadro
+        self.assertEqual(counter.count, 0)
+
+    def test_seated_neighbour_hidden_still_counts(self):
+        # Sentado encoberto por quem está ao lado: parado, então continua contando.
+        counter = PresenceCounter(window=5, min_hits=3, forget_seconds=12)
+        now = scans(counter, [[(SEATED, 0.8), ([120, 210, 180, 330], 0.8)]] * 3)
+        scans(counter, [[([120, 210, 180, 330], 0.8)]] * 5, start=now)
+        self.assertEqual(counter.count, 2)
+
     def test_two_people_count_two(self):
         counter = PresenceCounter(window=5, min_hits=3)
         scans(counter, [[(SEATED, 0.8), (OTHER, 0.9)]] * 3)
@@ -167,6 +194,89 @@ class TestPresenceCameras(unittest.TestCase):
     def test_empty_by_default(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(presence_cameras(), set())
+            self.assertFalse(presence_enabled_for("cam-a"))
+
+    def test_all_turns_on_every_camera(self):
+        for value in ("all", "*", "todas"):
+            with mock.patch.dict(os.environ, {"UEFLUX_PRESENCE_CAMERAS": value}):
+                self.assertTrue(presence_enabled_for("qualquer-camera"))
+
+    def test_list_turns_on_only_listed(self):
+        with mock.patch.dict(os.environ, {"UEFLUX_PRESENCE_CAMERAS": "cam-a"}):
+            self.assertTrue(presence_enabled_for("cam-a"))
+            self.assertFalse(presence_enabled_for("cam-b"))
+
+
+def camera(cid, people, status="processing", running=True, last_scan_at=100.0):
+    return {"camera_id": cid, "status": status, "running": running, "people_present": people,
+            "presence": {"last_scan_at": last_scan_at, "pending": 0, "rejected": 0, "scan_ms": 50.0}}
+
+
+class TestSummarizePresence(unittest.TestCase):
+    def test_total_sums_cameras(self):
+        s = summarize_presence([camera("a", 31), camera("b", 12)], now=101)
+        self.assertEqual(s["total"], 43)
+        self.assertEqual(s["cameras_counted"], 2)
+        self.assertEqual([row["camera_id"] for row in s["cameras"]], ["a", "b"])  # maior primeiro
+
+    def test_offline_and_stale_cameras_stay_out(self):
+        s = summarize_presence([camera("a", 10), camera("b", 7, status="reconnecting"),
+                                camera("c", 5, last_scan_at=50.0)], now=101)
+        self.assertEqual(s["total"], 10)
+        reasons = {row["camera_id"]: row["reason"] for row in s["cameras"]}
+        self.assertEqual(reasons["b"], "câmera sem vídeo")
+        self.assertEqual(reasons["c"], "sem varredura recente")
+
+    def test_excluded_camera_is_listed_but_not_summed(self):
+        s = summarize_presence([camera("a", 10), camera("b", 4)], now=101, excluded={"b"})
+        self.assertEqual(s["total"], 10)
+        self.assertFalse(next(r for r in s["cameras"] if r["camera_id"] == "b")["in_total"])
+
+    def test_cameras_without_presence_are_ignored(self):
+        s = summarize_presence([{"camera_id": "x", "status": "processing", "running": True,
+                                 "people_present": None, "presence": None}], now=101)
+        self.assertEqual(s["total"], 0)
+        self.assertEqual(s["cameras"], [])
+
+
+class TestBackgroundScan(unittest.TestCase):
+    def test_offer_scans_in_background_once_per_interval(self):
+        scanned = threading.Event()
+        monitor = PresenceMonitor(detect_engine=None, interval=60)
+        frames = []
+
+        def fake_scan(img, now=None):
+            frames.append(img)
+            scanned.set()
+
+        monitor.scan = fake_scan
+        monitor.start()
+        self.addCleanup(monitor.stop)
+        img = np.zeros((4, 4, 3), dtype=np.uint8)
+        self.assertTrue(monitor.offer(img, now=0.0))
+        self.assertTrue(scanned.wait(2))
+        self.assertFalse(monitor.offer(img, now=1.0))  # antes do intervalo
+        img[:] = 255  # o worker desenha por cima depois; a varredura usa a cópia
+        self.assertEqual(int(frames[0].max()), 0)
+
+    def test_scan_error_is_reported_not_raised(self):
+        done = threading.Event()
+        monitor = PresenceMonitor(detect_engine=None, interval=0.2)
+
+        def broken(img, now=None):
+            done.set()
+            raise RuntimeError("GPU sumiu")
+
+        monitor.scan = broken
+        monitor.start()
+        self.addCleanup(monitor.stop)
+        monitor.offer(np.zeros((2, 2, 3), dtype=np.uint8), now=0.0)
+        self.assertTrue(done.wait(2))
+        for _ in range(50):
+            if monitor.last_error:
+                break
+            threading.Event().wait(0.02)
+        self.assertIn("GPU sumiu", monitor.last_error)
 
 
 if __name__ == "__main__":

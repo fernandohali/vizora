@@ -94,15 +94,23 @@ function App() {
   const portalList = usePortalCamerasList();
   const [portalLive, setPortalLive] = useState<Record<string, { running: boolean; people: number }>>({});
   const [globalTracking, setGlobalTracking] = useState<{ unique_people: number; estimated_occupancy: number } | null>(null);
+  // Pessoas no evento agora: soma dos presentes confirmados em cada câmera (GET /presence da IA).
+  const [presence, setPresence] = useState<{ total: number; cameras_counted: number; cameras_with_presence: number } | null>(null);
 
   useEffect(() => {
     let mounted = true;
     const pollPortal = async () => {
       try {
-        const [camsRes, trackRes] = await Promise.allSettled([
+        const [camsRes, trackRes, presenceRes] = await Promise.allSettled([
           fetch(`${AI_URL}/cameras`),
           fetch(`${AI_URL}/tracking`),
+          fetch(`${AI_URL}/presence`),
         ]);
+        if (mounted) {
+          // IA antiga (sem /presence) ou fora do ar: volta para as detecções visíveis.
+          const ok = presenceRes.status === 'fulfilled' && presenceRes.value.ok;
+          setPresence(ok ? await presenceRes.value.json().catch(() => null) : null);
+        }
         if (mounted && camsRes.status === 'fulfilled' && camsRes.value.ok) {
           const cams: any[] = await camsRes.value.json();
           const next: Record<string, { running: boolean; people: number }> = {};
@@ -213,6 +221,8 @@ function App() {
     () => Object.values(portalLive).reduce((total, camera) => total + (camera.running ? camera.people : 0), 0),
     [portalLive],
   );
+  const presenceActive = Boolean(presence && presence.cameras_with_presence > 0);
+  const eventPeople = presenceActive ? presence!.total : visiblePeople;
   const portalCameraList = portalList.map(({ id, name, location }) => {
     const existing = cameras.find(camera => camera.id === id);
     return {
@@ -468,9 +478,11 @@ function App() {
 
             <section className="metric-grid" aria-label="Indicadores do dia">
               <MetricCard
-                label="Pessoas visíveis agora"
-                value={formatNumber(visiblePeople)}
-                note="Detecções ativas nas câmeras"
+                label={presenceActive ? 'Pessoas no evento agora' : 'Pessoas visíveis agora'}
+                value={formatNumber(eventPeople)}
+                note={presenceActive
+                  ? `Confirmadas em ${presence!.cameras_counted} ${presence!.cameras_counted === 1 ? 'câmera' : 'câmeras'}`
+                  : 'Detecções ativas nas câmeras'}
                 icon={<Users size={19} />}
                 tone="blue"
                 trend="AO VIVO"
@@ -508,7 +520,7 @@ function App() {
                 <div className="panel-heading"><div><div className="section-kicker">ACOMPANHAMENTO</div><h2>Ocupação do local</h2></div><span className="live-tag"><i /> AO VIVO</span></div>
                 <div className="occupancy-details">
                   <div className="occupancy-copy">
-                    <OccupancyOverview report={occupancyReport} visiblePeople={visiblePeople} onChanged={() => void refreshStats()} />
+                    <OccupancyOverview report={occupancyReport} visiblePeople={eventPeople} confirmedPresence={presenceActive} onChanged={() => void refreshStats()} />
                   </div>
                   <div className="flow-chart" role="img" aria-label={`Fluxo de hoje: ${formatNumber(siteEntries)} entradas e ${formatNumber(siteExits)} saídas`}>
                     <div className="flow-chart-heading"><span>FLUXO DE HOJE</span><span>Pessoas</span></div>
