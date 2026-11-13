@@ -1,0 +1,4 @@
+# Câmeras gravadas: id<TAB>url RTSP. Copie para fora do Git (ex.: ~/CPDS/gravacao/cameras.tsv),
+# preencha usuário/senha e deixe só o dono ler: chmod 600.
+cam-extra-8cc4	rtsp://USUARIO:SENHA@IP_DA_CAMERA:554/onvif1
+cam-extra-8cd9	rtsp://USUARIO:SENHA@IP_DA_CAMERA:554/cam/realmonitor?channel=1&subtype=0
