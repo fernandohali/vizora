@@ -25,6 +25,7 @@ from app.vision.portal_counter import (DirectionalGate, DEFAULT_ENTRY, DEFAULT_C
                                        within_quad, signed_distance, midpoint, segment_position)
 from app.vision.global_tracking import AppearanceEncoder
 from app.vision.batch_inference import batch_inference_enabled, get_shared_engine
+from app.vision.presence import PresenceMonitor, presence_cameras
 from app.vision.passage_rules import LineConfig, PassageEvaluator
 from app.vision.heatmap import HEATMAP
 
@@ -227,6 +228,8 @@ class PortalWorker:
         self.skipped_frames = 0
         self.frame_age_ms = 0
         self.batch_engine = None  # motor de lote compartilhado (UEFLUX_BATCH_INFERENCE=1)
+        self.presence = None  # contagem de presentes (UEFLUX_PRESENCE_CAMERAS)
+        self.presence_error = None
         self.snapshots_dir =Path(os.getenv("SNAPSHOTS_DIR", "/app/data/snapshots"))
         try:
             self.snapshots_dir.mkdir(parents=True, exist_ok=True)
@@ -308,6 +311,9 @@ class PortalWorker:
                 "processing_resolution": self.processing_resolution,
                 "model_speed_ms": self.model_speed,
                 "batch_inference": self.batch_engine.stats() if self.batch_engine is not None else None,
+                "people_present": self.presence.count if self.presence is not None else None,
+                "presence": self.presence.stats() if self.presence is not None else None,
+                "presence_error": self.presence_error,
                 "raw_detections": self.raw_detections,
                 "filtered_detections": self.filtered_detections,
                 "appearance_provider": self.appearance_provider,
@@ -471,6 +477,14 @@ class PortalWorker:
             else:
                 self.batch_engine = None
                 model = YOLO(self.model_name)
+            if self.camera_id in presence_cameras():
+                # Falha aqui não derruba a câmera: a contagem de passagens segue normal.
+                try:
+                    self.presence = PresenceMonitor.from_env(self.device)
+                    self.presence_error = None
+                except Exception as exc:
+                    self.presence = None
+                    self.presence_error = f"Contagem de presentes indisponível: {exc}"
             try:
                 self.encoder = AppearanceEncoder()
                 self.appearance_provider = self.encoder.provider
@@ -551,6 +565,12 @@ class PortalWorker:
                             self.frame_times.append(time.monotonic())
                             self.people_visible = 0
                     continue
+                if self.presence is not None and self.presence.due(time.monotonic()):
+                    try:
+                        self.presence.scan(img)
+                        self.presence_error = None
+                    except Exception as exc:
+                        self.presence_error = f"{type(exc).__name__}: {exc}"
                 confidence = max(0.32, self.confidence)
                 if self.batch_engine is not None:
                     result = self.batch_engine.infer(img, confidence)
@@ -839,15 +859,21 @@ class PortalWorker:
                             cv2.circle(img, pt, 4, col, -1)
                             cv2.circle(img, pt, 5, (20, 20, 20), 1)
 
+                if self.overlay and self.presence is not None:
+                    for x1, y1, x2, y2 in self.presence.confirmed_boxes():
+                        cv2.rectangle(img, (int(x1), int(y1)), (int(x2), int(y2)), (255, 200, 0), 1)
                 if self.overlay:
-                    cv2.rectangle(img, (8, 8), (420, 74), (8, 17, 27), -1)
+                    cv2.rectangle(img, (8, 8), (560 if self.presence is not None else 420, 74), (8, 17, 27), -1)
                     if self.counting:
                         header = f"PASSAGENS: {self.entries + self.exits}  ENTRADAS: {self.entries}  SAIDAS: {self.exits}"
                     else:
                         header = "LINHA DESATIVADA - SO RASTREAMENTO"
                     cv2.putText(img, header, (17, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (90, 220, 170), 2)
                     model_label = "SEGMENTACAO YOLO11" if "seg" in self.model_name.lower() else "DETECCAO YOLO11"
-                    cv2.putText(img, f"{model_label}  |  DETECTADAS: {len(active_ids)}", (17, 58),
+                    detail = f"{model_label}  |  DETECTADAS: {len(active_ids)}"
+                    if self.presence is not None:
+                        detail += f"  |  PRESENTES: {self.presence.count}"
+                    cv2.putText(img, detail, (17, 58),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 233, 238), 1)
                 ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
                 self.frame_age_ms = max(0, (time.monotonic() - frame_at) * 1000)

@@ -201,15 +201,18 @@ _shared_engines = {}
 _shared_lock = threading.Lock()
 
 
-def get_shared_engine(model_name, device, imgsz, half=True):
-    """Um motor por (modelo, GPU, tamanho): todas as câmeras iguais dividem o mesmo lote."""
+def get_shared_engine(model_name, device, imgsz, half=True, max_batch=None):
+    """Um motor por (modelo, GPU, tamanho): todas as câmeras iguais dividem o mesmo lote.
+
+    ``max_batch`` só vale para quem cria o motor; sem ele usa UEFLUX_BATCH_MAX.
+    """
     key = (str(model_name), str(device), int(imgsz), bool(half))
     with _shared_lock:
         engine = _shared_engines.get(key)
         if engine is None or not engine.alive:
             engine = BatchInferenceEngine(
                 yolo_predict_fn(model_name, device, imgsz, half),
-                max_batch=int(os.getenv("UEFLUX_BATCH_MAX", "4")),
+                max_batch=int(max_batch or os.getenv("UEFLUX_BATCH_MAX", "4")),
                 max_wait_ms=float(os.getenv("UEFLUX_BATCH_WAIT_MS", "4")),
             )
             _shared_engines[key] = engine
