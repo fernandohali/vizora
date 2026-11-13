@@ -152,8 +152,8 @@ export function SavedPeople({ cameras }: { cameras: CameraInfo[] }) {
     } catch {}
   }, []);
 
-  const fetchPeople = useCallback(async () => {
-    setLoading(true);
+  const fetchPeople = useCallback(async (showLoading = false) => {
+    if (showLoading) setLoading(true);
     try {
       const [backendRes, aiRes] = await Promise.allSettled([
         fetch(`${API_URL}/api/events/people`),
@@ -259,7 +259,7 @@ export function SavedPeople({ cameras }: { cameras: CameraInfo[] }) {
     } catch (err) {
       console.warn('Erro ao carregar pessoas salvas:', err);
     } finally {
-      setLoading(false);
+      if (showLoading) setLoading(false);
     }
   }, [cameras, labels]);
 
@@ -492,7 +492,7 @@ export function SavedPeople({ cameras }: { cameras: CameraInfo[] }) {
               <button
                 type="button"
                 className="sp-btn-secondary"
-                onClick={() => void fetchPeople()}
+                onClick={() => void fetchPeople(true)}
                 title="Atualizar lista agora"
                 disabled={loading}
               >

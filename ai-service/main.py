@@ -115,6 +115,21 @@ def _camera_enabled(camera_id: str) -> bool:
     return _camera_options(camera_id)["enabled"]
 
 
+def _backend_camera_exists(camera_id: str) -> bool:
+    """Câmeras cadastradas podem ser desligadas mesmo antes de configurar uma fonte."""
+    import requests
+    try:
+        response = requests.get(f"{backend_base_url()}/api/cameras", timeout=3)
+        response.raise_for_status()
+        cameras = response.json()
+        return isinstance(cameras, list) and any(
+            isinstance(camera, dict) and camera.get("id") == camera_id
+            for camera in cameras
+        )
+    except Exception:
+        return False
+
+
 def _sync_backend_camera_enabled(camera_id: str, enabled: bool) -> bool:
     """Grava cameras.enabled no backend (o painel de fluxo esconde as desligadas)."""
     import requests
@@ -729,7 +744,7 @@ class CameraPowerRequest(BaseModel):
 def portal_power(camera_id: str, req: CameraPowerRequest):
     """Liga/desliga a câmera. Desligada: para vídeo e IA, não volta sozinha
     (nem no reinício nem pela descoberta) e some do painel de fluxo."""
-    if camera_id not in _portal_sources():
+    if camera_id not in _portal_sources() and not _backend_camera_exists(camera_id):
         raise HTTPException(404, "Câmera não encontrada")
     options = _camera_options(camera_id)
     options["enabled"] = bool(req.enabled)

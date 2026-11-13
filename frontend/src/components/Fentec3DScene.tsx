@@ -32,6 +32,7 @@ export interface CameraLiveTelemetry {
   entries: number;
   exits: number;
   fps: number;
+  frameAgeMs?: number;
 }
 
 export interface TrackedPerson3D {

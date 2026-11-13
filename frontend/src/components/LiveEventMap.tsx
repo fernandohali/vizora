@@ -1,6 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { LiveFrame } from './LiveFrame';
-import { usePortalCamerasList } from './portalCameras';
 import type { HeatmapPayload } from './Fentec3DScene';
 import {
   Flame,
@@ -95,7 +94,14 @@ interface SectorDefinition {
   highlights: string[];
 }
 
-const STORAGE_KEY_CAMERAS = 'ueflux_fentec2026_cameras_v4';
+const STORAGE_KEY_CAMERAS = 'ueflux_fentec2026_cameras_v6';
+const EXCLUDED_LIVE_MAP_CAMERA_IDS = new Set(['cam-porta-1', 'cam-porta-2', 'cam-porta-3']);
+
+function isExcludedLiveMapCamera(camera: { id: string; name: string; location?: string }) {
+  const label = `${camera.name} ${camera.location ?? ''}`;
+  return EXCLUDED_LIVE_MAP_CAMERA_IDS.has(camera.id)
+    || /NVR\s*10\.8\.113\.210\s*-\s*Canal\s*[1-3]\b/i.test(label);
+}
 
 // Fontes de vídeo padrão para inicialização das câmeras físicas de IA
 const DEFAULT_PHYSICAL_SOURCES: Record<string, { label: string; sourceUrl: string }> = {
@@ -113,8 +119,9 @@ const DEFAULT_PHYSICAL_SOURCES: Record<string, { label: string; sourceUrl: strin
   },
 };
 
-// Configuração inicial oficial das 6 Câmeras de Monitoramento FENTEC 2026
-const INITIAL_6_CAMERAS: MonitoringCameraConfig[] = [
+// Posições iniciais das câmeras ativas no mapa. As três câmeras NVR dos canais 1-3
+// permanecem fora desta configuração.
+const INITIAL_MAP_CAMERAS: MonitoringCameraConfig[] = [
   {
     id: 'cam-01',
     code: 'CAM-01',
@@ -166,8 +173,8 @@ const INITIAL_6_CAMERAS: MonitoringCameraConfig[] = [
   {
     id: 'cam-04',
     code: 'CAM-04',
-    name: 'Câmera 04 — Região da Sala 5 / Games',
-    locationLabel: 'Pavilhão Sala 5 · Direcionada para Área de Games',
+    name: 'Sala de jogos',
+    locationLabel: 'VLAN CPDS - 10.8.113.183',
     sectorId: 'sec-games-agro',
     x: 965,
     y: 575,
@@ -177,41 +184,73 @@ const INITIAL_6_CAMERAS: MonitoringCameraConfig[] = [
     fov: 62,
     range: 340,
     color: '#10b981',
-    physicalCamId: '',
+    physicalCamId: 'cam-extra-70d7',
   },
   {
     id: 'cam-05',
     code: 'CAM-05',
-    name: 'Câmera 05 — Entrada de Arte e Memórias',
-    locationLabel: 'Acesso à Área de Arte e Memórias',
-    sectorId: 'sec-auditorio-artes',
-    x: 1785,
-    y: 1125,
+    name: 'Corredor',
+    locationLabel: 'VLAN CPDS - 10.8.113.181',
+    sectorId: 'sec-expositores',
+    x: 1215,
+    y: 1275,
     height: 5.5,
     yaw: 278,
     pitch: -24,
     fov: 58,
     range: 320,
     color: '#ec4899',
-    physicalCamId: '',
+    physicalCamId: 'cam-extra-5d59',
   },
   {
     id: 'cam-06',
     code: 'CAM-06',
-    name: 'Câmera 06 — Auditório UESB',
-    locationLabel: 'Entrada e Movimentação Próxima ao Auditório UESB',
-    sectorId: 'sec-auditorio-artes',
-    x: 2045,
-    y: 1095,
+    name: 'CAMERA 6 \u00B7 Giga',
+    locationLabel: 'VLAN CPDS - 10.8.113.186 - posi\u00E7\u00E3o inicial (localiza\u00E7\u00E3o a confirmar)',
+    sectorId: 'sec-geral',
+    x: 1380,
+    y: 1040,
     height: 6.5,
     yaw: 305,
     pitch: -22,
     fov: 64,
     range: 360,
     color: '#06b6d4',
-    physicalCamId: '',
+    physicalCamId: 'cam-extra-8d56',
   },
-];
+  {
+    id: 'cam-07',
+    code: 'CAM-07',
+    name: 'CAMERA 7 \u00B7 Giga',
+    locationLabel: 'VLAN CPDS - 10.8.113.187 - posi\u00E7\u00E3o inicial (localiza\u00E7\u00E3o a confirmar)',
+    sectorId: 'sec-geral',
+    x: 1630,
+    y: 1270,
+    height: 6.0,
+    yaw: 180,
+    pitch: -22,
+    fov: 62,
+    range: 380,
+    color: '#a855f7',
+    physicalCamId: 'cam-extra-8cc4',
+  },
+  {
+    id: 'cam-08',
+    code: 'CAM-08',
+    name: 'CAMERA 8 \u00B7 Giga',
+    locationLabel: 'VLAN CPDS - 10.8.113.188 - posi\u00E7\u00E3o inicial (localiza\u00E7\u00E3o a confirmar)',
+    sectorId: 'sec-geral',
+    x: 1850,
+    y: 960,
+    height: 6.0,
+    yaw: 270,
+    pitch: -22,
+    fov: 62,
+    range: 380,
+    color: '#f59e0b',
+    physicalCamId: 'cam-extra-8cd9',
+  },
+].filter((camera) => !EXCLUDED_LIVE_MAP_CAMERA_IDS.has(camera.physicalCamId));
 
 // Setores oficiais do evento FENTEC 2026 para navegação rápida 3D
 const EVENT_SECTORS: SectorDefinition[] = [
@@ -230,7 +269,7 @@ const EVENT_SECTORS: SectorDefinition[] = [
       'Pavilhão Salas 5/6 & Auditório UESB em 3D',
       '25 Expositores 3×3 + 2× Pavilhões 8×8',
       'Praça de Alimentação & Palco 9×9',
-      '6 Câmeras de Monitoramento Posicionadas',
+      'Câmeras físicas vinculadas ao mapa 3D',
     ],
   },
   {
@@ -338,12 +377,70 @@ const EVENT_SECTORS: SectorDefinition[] = [
   },
 ];
 
-export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalLive }: LiveEventMapProps) {
+function createAutomaticMapCamera(
+  camera: { id: string; name: string; location?: string },
+  index: number
+): MonitoringCameraConfig {
+  const label = camera.name.toLocaleLowerCase();
+  let position = {
+    sectorId: 'sec-geral',
+    x: 1100 + (index % 3) * 420,
+    y: 900 + Math.floor(index / 3) * 260,
+  };
+
+  if (label.includes('sala de jogos')) {
+    position = { sectorId: 'sec-games-agro', x: 965, y: 575 };
+  } else if (label.includes('corredor')) {
+    position = { sectorId: 'sec-expositores', x: 1215, y: 1275 };
+  } else if (label.includes('camera 6')) {
+    position = { sectorId: 'sec-geral', x: 1380, y: 1040 };
+  } else if (label.includes('camera 7')) {
+    position = { sectorId: 'sec-geral', x: 1630, y: 1270 };
+  } else if (label.includes('camera 8')) {
+    position = { sectorId: 'sec-geral', x: 1850, y: 960 };
+  }
+
+  const cameraNumber = camera.name.match(/camera\s*(\d+)/i)?.[1];
+  const color = ['#38bdf8', '#a855f7', '#f59e0b', '#10b981', '#ec4899', '#06b6d4'][index % 6];
+
+  return {
+    id: `live-${camera.id}`,
+    code: cameraNumber ? `CAM-${cameraNumber.padStart(2, '0')}` : `LIVE-${camera.id.slice(-4).toUpperCase()}`,
+    name: camera.name,
+    locationLabel: camera.location || 'Localização a confirmar',
+    sectorId: position.sectorId,
+    x: position.x,
+    y: position.y,
+    height: 6,
+    yaw: 180,
+    pitch: -22,
+    fov: 62,
+    range: 380,
+    color,
+    physicalCamId: camera.id,
+  };
+}
+
+export function LiveEventMap({ cameras, stats, globalTracking, portalLive }: LiveEventMapProps) {
   const [mapMode, setMapMode] = useState<MapMode>('fentec-dark');
   // Zonas de calor: janela em minutos (0 = desde a meia-noite) e dados vindos da IA.
   const [heatWindow, setHeatWindow] = useState<number>(60);
   const [heatmapData, setHeatmapData] = useState<HeatmapPayload | null>(null);
-  const physicalCameraOptions = usePortalCamerasList();
+  const physicalCameraOptions = cameras.filter((camera) => !isExcludedLiveMapCamera(camera));
+  const onlinePhysicalCamerasKey = JSON.stringify(
+    physicalCameraOptions
+      .filter((camera) => camera.status?.toUpperCase() === 'ONLINE')
+      .map(({ id, name, location }) => ({ id, name, location }))
+      .sort((left, right) => left.id.localeCompare(right.id))
+  );
+  const onlinePhysicalCameras = useMemo(
+    () => JSON.parse(onlinePhysicalCamerasKey) as Array<{ id: string; name: string; location?: string }>,
+    [onlinePhysicalCamerasKey]
+  );
+  const onlinePhysicalCameraIds = useMemo(
+    () => new Set(onlinePhysicalCameras.map((camera) => camera.id)),
+    [onlinePhysicalCameras]
+  );
   const [activeSectorId, setActiveSectorId] = useState<string>('sec-geral');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pipCamera, setPipCamera] = useState<string | null>(null);
@@ -358,23 +455,73 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
   const [isCamPanelOpen, setIsCamPanelOpen] = useState<boolean>(true);
   const [saveToast, setSaveToast] = useState<string | null>(null);
 
-  // Estado persistido das 6 Câmeras de Monitoramento
+  // Estado persistido dos pontos do mapa.
   const [monitoringCameras, setMonitoringCameras] = useState<MonitoringCameraConfig[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_CAMERAS);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length === 6) {
-          return parsed;
+        if (Array.isArray(parsed)) {
+          return INITIAL_MAP_CAMERAS.map((camera) => {
+            const savedCamera = parsed.find((item: MonitoringCameraConfig) => item?.id === camera.id);
+            return savedCamera ? { ...camera, ...savedCamera } : camera;
+          });
         }
       }
     } catch {
       // ignore
     }
-    return INITIAL_6_CAMERAS;
+    return INITIAL_MAP_CAMERAS;
   });
 
-  const [selectedCameraId, setSelectedCameraId] = useState<string>('cam-01');
+  // Cria pontos automaticamente para todas as fontes online ainda sem posição salva.
+  useEffect(() => {
+    const configuredIds = new Set(monitoringCameras.map((camera) => camera.physicalCamId).filter(Boolean));
+    const missingCameras = onlinePhysicalCameras.filter((camera) => !configuredIds.has(camera.id));
+    if (missingCameras.length === 0) return;
+
+    setMonitoringCameras((previous) => {
+      const knownIds = new Set(previous.map((camera) => camera.physicalCamId).filter(Boolean));
+      const additions = onlinePhysicalCameras
+        .filter((camera) => !knownIds.has(camera.id))
+        .map((camera, index) => createAutomaticMapCamera(camera, index));
+      return additions.length > 0 ? [...previous, ...additions] : previous;
+    });
+  }, [onlinePhysicalCameras, monitoringCameras]);
+
+  const mapMonitoringCameras = useMemo(
+    () => {
+      const configuredOnline = monitoringCameras.filter(
+        (camera) => camera.physicalCamId && onlinePhysicalCameraIds.has(camera.physicalCamId)
+      );
+      const configuredIds = new Set(configuredOnline.map((camera) => camera.physicalCamId));
+      const additionalOnline = onlinePhysicalCameras
+        .filter((camera) => !configuredIds.has(camera.id))
+        .map(createAutomaticMapCamera);
+      const liveCameras = [...configuredOnline, ...additionalOnline];
+
+      if (liveCameras.length > 0) {
+        return liveCameras.map((mapCamera) => {
+          const source = onlinePhysicalCameras.find((camera) => camera.id === mapCamera.physicalCamId);
+          return source
+            ? { ...mapCamera, name: source.name, locationLabel: source.location || mapCamera.locationLabel }
+            : mapCamera;
+        });
+      }
+
+      const unlinked = monitoringCameras.filter((camera) => !camera.physicalCamId);
+      return unlinked.length > 0
+        ? unlinked
+        : monitoringCameras.map((camera) => ({ ...camera, physicalCamId: '' }));
+    },
+    [monitoringCameras, onlinePhysicalCameras, onlinePhysicalCameraIds]
+  );
+  const mappedPhysicalCameraIds = useMemo(
+    () => new Set(mapMonitoringCameras.flatMap((camera) => camera.physicalCamId ? [camera.physicalCamId] : [])),
+    [mapMonitoringCameras]
+  );
+
+  const [selectedCameraId, setSelectedCameraId] = useState<string>('cam-04');
   const [viewTargetRequest, setViewTargetRequest] = useState<CameraViewTarget | null>(null);
   const [resetSignal, setResetSignal] = useState<number>(0);
 
@@ -410,7 +557,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
 
   // Buscar telemetria real dos workers de câmera IA ativos
   const fetchCameraStatuses = useCallback(async () => {
-    const physicalIds = Object.keys(DEFAULT_PHYSICAL_SOURCES);
+    const physicalIds = Array.from(mappedPhysicalCameraIds);
     const results: Record<string, CameraDetailMetrics> = {};
     await Promise.allSettled(
       physicalIds.map(async (physId) => {
@@ -426,7 +573,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
       })
     );
     setCamMetrics((prev) => ({ ...prev, ...results }));
-  }, [AI_URL]);
+  }, [AI_URL, mappedPhysicalCameraIds]);
 
   useEffect(() => {
     fetchCameraStatuses();
@@ -460,7 +607,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
   // Mapa de telemetria real por ID de câmera física
   const cameraTelemetryMap = useMemo<Record<string, CameraLiveTelemetry>>(() => {
     const map: Record<string, CameraLiveTelemetry> = {};
-    Object.keys(DEFAULT_PHYSICAL_SOURCES).forEach((physId) => {
+    mappedPhysicalCameraIds.forEach((physId) => {
       const detailed = camMetrics[physId];
       const live = portalLive[physId];
       map[physId] = {
@@ -469,15 +616,22 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
         entries: detailed?.entries ?? 0,
         exits: detailed?.exits ?? 0,
         fps: detailed?.fps ?? 0,
+        frameAgeMs: detailed?.frame_age_ms,
       };
     });
     return map;
-  }, [camMetrics, portalLive]);
+  }, [camMetrics, portalLive, mappedPhysicalCameraIds]);
 
   const selectedCamera = useMemo(
-    () => monitoringCameras.find((c) => c.id === selectedCameraId) || monitoringCameras[0],
-    [monitoringCameras, selectedCameraId]
+    () => mapMonitoringCameras.find((c) => c.id === selectedCameraId) || mapMonitoringCameras[0],
+    [mapMonitoringCameras, selectedCameraId]
   );
+
+  useEffect(() => {
+    if (mapMonitoringCameras.length > 0 && !mapMonitoringCameras.some((camera) => camera.id === selectedCameraId)) {
+      setSelectedCameraId(mapMonitoringCameras[0].id);
+    }
+  }, [mapMonitoringCameras, selectedCameraId]);
 
   // Atualizar qualquer propriedade da câmera selecionada
   const updateCameraConfig = useCallback(
@@ -532,7 +686,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
   const handleSaveCameras = () => {
     try {
       localStorage.setItem(STORAGE_KEY_CAMERAS, JSON.stringify(monitoringCameras));
-      setSaveToast('Posicionamento das 6 câmeras salvo com sucesso!');
+      setSaveToast('Posicionamento das câmeras do mapa salvo com sucesso!');
       setTimeout(() => setSaveToast(null), 3200);
     } catch {
       // ignore
@@ -541,7 +695,14 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
 
   // Redefinir apenas a câmera selecionada para a posição inicial recomendada
   const handleResetSelectedCamera = () => {
-    const initial = INITIAL_6_CAMERAS.find((c) => c.id === selectedCamera.id);
+    const savedDefault = INITIAL_MAP_CAMERAS.find((camera) => camera.id === selectedCamera.id);
+    const selectedSource = onlinePhysicalCameras.find((camera) => camera.id === selectedCamera.physicalCamId);
+    const initial = savedDefault || (selectedSource
+      ? createAutomaticMapCamera(
+          selectedSource,
+          Math.max(0, onlinePhysicalCameras.findIndex((camera) => camera.id === selectedSource.id))
+        )
+      : undefined);
     if (!initial) return;
     updateCameraConfig(selectedCamera.id, { ...initial });
     setViewTargetRequest({
@@ -554,11 +715,11 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
     setTimeout(() => setSaveToast(null), 2800);
   };
 
-  // Redefinir todas as 6 câmeras para a configuração padrão
+  // Redefinir todas as posições visíveis do mapa
   const handleResetAllCameras = () => {
-    setMonitoringCameras(INITIAL_6_CAMERAS);
-    localStorage.setItem(STORAGE_KEY_CAMERAS, JSON.stringify(INITIAL_6_CAMERAS));
-    setSaveToast('Todas as 6 câmeras foram redefinidas para as posições padrão.');
+    setMonitoringCameras(INITIAL_MAP_CAMERAS);
+    localStorage.setItem(STORAGE_KEY_CAMERAS, JSON.stringify(INITIAL_MAP_CAMERAS));
+    setSaveToast('As câmeras visíveis foram redefinidas para as posições padrão.');
     setTimeout(() => setSaveToast(null), 3000);
   };
 
@@ -576,17 +737,17 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
 
   const activeStreamsCount = useMemo(
     () =>
-      monitoringCameras.filter(
+      mapMonitoringCameras.filter(
         (c) => c.physicalCamId && cameraTelemetryMap[c.physicalCamId]?.running
       ).length,
-    [monitoringCameras, cameraTelemetryMap]
+    [mapMonitoringCameras, cameraTelemetryMap]
   );
 
   // Posicionar avatares 3D das pessoas reais rastreadas na região da câmera que as detectou
   const trackedPeople3D = useMemo(() => {
     const list = globalTracking?.people?.slice(0, 20) || [];
     return list.map((p, idx) => {
-      const matchedCam = monitoringCameras.find((c) => c.physicalCamId === p.last_camera);
+      const matchedCam = mapMonitoringCameras.find((c) => c.physicalCamId === p.last_camera);
       let baseX = 1230;
       let baseY = 1285;
       if (matchedCam) {
@@ -604,12 +765,12 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
         camera: p.last_camera,
       };
     });
-  }, [globalTracking, monitoringCameras]);
+  }, [globalTracking, mapMonitoringCameras]);
 
   // Métricas reais por setor baseadas nas câmeras associadas a cada setor
   const sectorRealSummary = useMemo(() => {
     return EVENT_SECTORS.filter((s) => s.id !== 'sec-geral').map((sec) => {
-      const sectorCams = monitoringCameras.filter((c) => c.sectorId === sec.id);
+      const sectorCams = mapMonitoringCameras.filter((c) => c.sectorId === sec.id);
       let realVisible = 0;
       let realEntries = 0;
       let realExits = 0;
@@ -633,7 +794,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
         realExits,
       };
     });
-  }, [monitoringCameras, cameraTelemetryMap]);
+  }, [mapMonitoringCameras, cameraTelemetryMap]);
 
   const selectedCamTelemetry = selectedCamera.physicalCamId
     ? cameraTelemetryMap[selectedCamera.physicalCamId]
@@ -648,7 +809,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
             <span className="live-dot-pulse" />
             <span>UESB · CAMPUS DE JEQUIÉ · AMBIENTE 3D INTERATIVO FENTEC 2026</span>
             <span className="kicker-cam-pill">
-              <Camera size={11} /> 6 CÂMERAS NO MAPA ({activeStreamsCount} COM STREAM ATIVO)
+              <Camera size={11} /> {mapMonitoringCameras.length} CÂMERAS NO MAPA ({activeStreamsCount} COM STREAM ATIVO)
             </span>
           </div>
           <h1 className="live-map-title">Mapa 3D Interativo & Posicionamento de Câmeras — FENTEC 2026</h1>
@@ -765,7 +926,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
           <div>
             <span className="kpi-label">CÂMERAS NO CENÁRIO 3D</span>
             <div className="kpi-val-row">
-              <strong>6 Câmeras</strong>
+              <strong>{mapMonitoringCameras.length} Câmeras</strong>
               <small>{activeStreamsCount} transmitindo vídeo IA</small>
             </div>
           </div>
@@ -819,7 +980,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
                 type="button"
                 className={`cam-ctrl-btn ${showCoverageCones ? 'active' : ''}`}
                 onClick={() => setShowCoverageCones((v) => !v)}
-                title="Mostrar ou ocultar cones 3D de cobertura das 6 câmeras"
+                title={`Mostrar ou ocultar cones 3D de cobertura das ${mapMonitoringCameras.length} câmeras`}
               >
                 <Eye size={13} />
                 <span>{showCoverageCones ? 'Cones de Visão On' : 'Cones Off'}</span>
@@ -862,10 +1023,10 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
                 type="button"
                 className="cam-ctrl-btn toggle-panel-btn"
                 onClick={() => setIsCamPanelOpen((o) => !o)}
-                title={isCamPanelOpen ? 'Recolher painel lateral de câmeras' : 'Abrir painel de gerenciamento das 6 câmeras'}
+                title={isCamPanelOpen ? 'Recolher painel lateral de câmeras' : `Abrir painel de gerenciamento das ${mapMonitoringCameras.length} câmeras`}
               >
                 {isCamPanelOpen ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
-                <span>{isCamPanelOpen ? 'Ocultar Painel' : 'Painel de Câmeras (6)'}</span>
+                <span>{isCamPanelOpen ? 'Ocultar Painel' : `Painel de Câmeras (${mapMonitoringCameras.length})`}</span>
               </button>
             </div>
           </div>
@@ -874,7 +1035,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
           <div className="map-viewport-wrapper expanded-full-right">
             <Fentec3DScene
               mapMode={mapMode}
-              cameras={monitoringCameras}
+              cameras={mapMonitoringCameras}
               selectedCameraId={selectedCameraId}
               interactionMode={interactionMode}
               showCoverageCones={showCoverageCones}
@@ -911,7 +1072,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
                 <div className="heat-scale"><span>menos</span><i /><span>mais</span></div>
                 <small>
                   {(() => {
-                    const linked = monitoringCameras.filter(
+                    const linked = mapMonitoringCameras.filter(
                       (c) => c.physicalCamId && heatmapData?.cameras[c.physicalCamId]
                     ).length;
                     return linked
@@ -950,15 +1111,15 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
           </div>
         </div>
 
-        {/* PAINEL LATERAL DISCRETO DE GERENCIAMENTO E EDIÇÃO DAS 6 CÂMERAS */}
+        {/* PAINEL LATERAL DISCRETO DE GERENCIAMENTO E EDIÇÃO DAS CÂMERAS VISÍVEIS */}
         {isCamPanelOpen && (
-          <aside className="camera-manager-drawer" aria-label="Gerenciamento das 6 Câmeras de Monitoramento">
-            {/* Lista das 6 Câmeras Cadastradas */}
+          <aside className="camera-manager-drawer" aria-label={`Gerenciamento das ${mapMonitoringCameras.length} câmeras de monitoramento`}>
+            {/* Lista das câmeras visíveis no mapa */}
             <div className="cam-drawer-section">
               <div className="cam-drawer-header">
                 <div>
                   <span className="sidebar-kicker">GERENCIAMENTO ESPACIAL</span>
-                  <h3>Câmeras de Monitoramento (6)</h3>
+                  <h3>Câmeras de Monitoramento ({mapMonitoringCameras.length})</h3>
                 </div>
                 <button
                   type="button"
@@ -972,7 +1133,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
               </div>
 
               <div className="cam-6-list">
-                {monitoringCameras.map((cam) => {
+                {mapMonitoringCameras.map((cam) => {
                   const isSel = cam.id === selectedCameraId;
                   const tel = cam.physicalCamId ? cameraTelemetryMap[cam.physicalCamId] : undefined;
                   const isLive = Boolean(tel?.running);
@@ -1365,7 +1526,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
           </div>
 
           <div className="bottom-cameras-grid">
-            {monitoringCameras
+            {mapMonitoringCameras
               .filter((c) => Boolean(c.physicalCamId))
               .map((cam) => {
                 const state = cameraTelemetryMap[cam.physicalCamId] || {
@@ -1392,6 +1553,8 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
                           <strong>{cam.name}</strong>
                           <small>
                             {cam.locationLabel} ({cam.physicalCamId})
+                            {state.running && ` · Monitorando · ${state.fps.toFixed(1)} fps`}
+                            {state.running && state.frameAgeMs != null && ` · atraso interno ${Math.round(state.frameAgeMs)} ms`}
                           </small>
                         </div>
                       </div>
