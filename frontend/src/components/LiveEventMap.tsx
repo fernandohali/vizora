@@ -1,4 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
+import { LiveFrame } from './LiveFrame';
+import { usePortalCamerasList } from './portalCameras';
+import type { HeatmapPayload } from './Fentec3DScene';
 import {
   Flame,
   Video,
@@ -337,6 +340,10 @@ const EVENT_SECTORS: SectorDefinition[] = [
 
 export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalLive }: LiveEventMapProps) {
   const [mapMode, setMapMode] = useState<MapMode>('fentec-dark');
+  // Zonas de calor: janela em minutos (0 = desde a meia-noite) e dados vindos da IA.
+  const [heatWindow, setHeatWindow] = useState<number>(60);
+  const [heatmapData, setHeatmapData] = useState<HeatmapPayload | null>(null);
+  const physicalCameraOptions = usePortalCamerasList();
   const [activeSectorId, setActiveSectorId] = useState<string>('sec-geral');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pipCamera, setPipCamera] = useState<string | null>(null);
@@ -381,6 +388,25 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
   }, [monitoringCameras]);
 
   const AI_URL = import.meta.env.VITE_AI_URL ?? (['localhost', '127.0.0.1'].includes(window.location.hostname) ? `http://${window.location.hostname}:8000` : '/ai');
+
+  useEffect(() => {
+    if (mapMode !== 'heatmap') return;
+    let alive = true;
+    const load = async () => {
+      const minutes = heatWindow > 0
+        ? heatWindow
+        : Math.max(1, Math.ceil((Date.now() - new Date().setHours(0, 0, 0, 0)) / 60000));
+      try {
+        const r = await fetch(`${AI_URL}/heatmap?window=${minutes}`);
+        if (r.ok && alive) setHeatmapData(await r.json());
+      } catch {
+        // IA indisponível: mantém o último mapa
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 10000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [mapMode, heatWindow, AI_URL]);
 
   // Buscar telemetria real dos workers de câmera IA ativos
   const fetchCameraStatuses = useCallback(async () => {
@@ -856,11 +882,45 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
               showArchLabels={showArchLabels}
               cameraTelemetry={cameraTelemetryMap}
               trackedPeople={trackedPeople3D}
+              heatmapData={heatmapData}
               viewTargetRequest={viewTargetRequest}
               resetSignal={resetSignal}
               onSelectCamera={(camId) => handleSelectAndFocusCamera(camId, false)}
               onUpdateCameraPosition={handleUpdateCameraPosition}
             />
+
+            {mapMode === 'heatmap' && (
+              <div className="heat-legend" role="group" aria-label="Zonas de calor">
+                <div className="heat-legend-title">Zonas de calor · permanência</div>
+                <div className="heat-window">
+                  {[
+                    { label: '15 min', value: 15 },
+                    { label: '1 h', value: 60 },
+                    { label: 'Hoje', value: 0 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={heatWindow === opt.value ? 'active' : ''}
+                      onClick={() => setHeatWindow(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="heat-scale"><span>menos</span><i /><span>mais</span></div>
+                <small>
+                  {(() => {
+                    const linked = monitoringCameras.filter(
+                      (c) => c.physicalCamId && heatmapData?.cameras[c.physicalCamId]
+                    ).length;
+                    return linked
+                      ? `${linked} câmera${linked > 1 ? 's' : ''} com dados. Posição aproximada pelo ângulo de cada câmera no mapa.`
+                      : 'Sem dados ainda: vincule câmeras do mapa às câmeras físicas (Editar câmera).';
+                  })()}
+                </small>
+              </div>
+            )}
 
             {/* Guia discreto de controles de mouse no rodapé interno da cena */}
             <div className="scene-mouse-guide">
@@ -1163,9 +1223,11 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
                   }
                 >
                   <option value="">Sem vínculo ativo (Apenas planejamento 3D)</option>
-                  <option value="cam-porta-1">cam-porta-1 (Worker IA Porta 1)</option>
-                  <option value="cam-porta-2">cam-porta-2 (Worker IA Porta 2)</option>
-                  <option value="cam-porta-3">cam-porta-3 (Worker IA Porta 3)</option>
+                  {physicalCameraOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.name} ({opt.id})
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -1347,11 +1409,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
                         }}
                         title="Clique para ampliar o vídeo e focar na câmera 3D"
                       >
-                        <img
-                          src={`${AI_URL}/portal/${encodeURIComponent(cam.physicalCamId)}/stream`}
-                          alt={cam.name}
-                          loading="lazy"
-                        />
+                        <LiveFrame cameraId={cam.physicalCamId} width={480} fps={2} alt={cam.name} showStatus={false} />
                         <div className="preview-overlay-bar">
                           <span>👁 {state.people} visíveis</span>
                           <span>↙ {state.entries} entr.</span>
@@ -1420,11 +1478,7 @@ export function LiveEventMap({ cameras: _cameras, stats, globalTracking, portalL
 
           <div className="pip-video-frame">
             {cameraTelemetryMap[pipCamera]?.running ? (
-              <img
-                src={`${AI_URL}/portal/${encodeURIComponent(pipCamera)}/stream`}
-                alt={`Stream ao vivo ${pipCamera}`}
-                className="pip-live-stream"
-              />
+              <LiveFrame cameraId={pipCamera} width={960} fps={6} alt={`Stream ao vivo ${pipCamera}`} className="pip-live-stream" />
             ) : (
               <div className="pip-offline-msg">
                 <p>Esta câmera não está processando vídeo no momento.</p>

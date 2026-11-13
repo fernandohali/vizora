@@ -5,11 +5,17 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Camera,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  GripVertical,
+  LayoutGrid,
   Maximize2,
   Minimize2,
   Pause,
   Pencil,
   Play,
+  Power,
   RefreshCw,
   Sliders,
   Users,
@@ -18,8 +24,9 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { savePortalCamera, usePortalCamerasList, type PortalCameraItem } from './portalCameras';
+import { notifyCamerasChanged, savePortalCamera, usePortalCamerasList, type PortalCameraItem } from './portalCameras';
 import { PortalMonitor } from './PortalMonitor';
+import { LiveFrame } from './LiveFrame';
 import { MetricCard } from './MetricCard';
 
 const AI_URL = import.meta.env.VITE_AI_URL ?? (['localhost', '127.0.0.1'].includes(window.location.hostname) ? `http://${window.location.hostname}:8000` : '/ai');
@@ -48,8 +55,29 @@ type CamStatus = {
   overlay?: boolean;
 };
 
-type CameraOptions = { counting: boolean; overlay: boolean };
+type CameraOptions = { counting: boolean; overlay: boolean; enabled?: boolean };
 const DEFAULT_OPTIONS: CameraOptions = { counting: true, overlay: true };
+
+// Ordem dos quadros escolhida pelo operador (fica salva neste navegador).
+const ORDER_KEY = 'vizora_camera_order_v1';
+
+function loadCameraOrder(): string[] {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(ORDER_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCameraOrder(order: string[]) {
+  try {
+    if (order.length) window.localStorage.setItem(ORDER_KEY, JSON.stringify(order));
+    else window.localStorage.removeItem(ORDER_KEY);
+  } catch {
+    // armazenamento indisponível: a ordem vale só nesta visita
+  }
+}
 
 function formatTime(value: string) {
   const date = new Date(value);
@@ -99,7 +127,8 @@ function EditCameraModal({
             name: itemToSave.name,
             location: itemToSave.location,
             rtspUrl: '',
-            enabled: true,
+            // Editar o nome não pode religar uma câmera desligada.
+            enabled: camera.enabled !== false,
           }),
         });
       } catch (backendErr) {
@@ -196,8 +225,11 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
   const [viewMode, setViewMode] = useState<'wall' | 'portal'>('wall');
   const [cameraOptions, setCameraOptions] = useState<Record<string, CameraOptions>>({});
   const [savingOption, setSavingOption] = useState<string | null>(null);
+  const [powerBusy, setPowerBusy] = useState<string | null>(null);
+  const [powerError, setPowerError] = useState<string | null>(null);
 
-  const portalList = usePortalCamerasList();
+  // Lista completa (inclui as desligadas, para poder religá-las daqui).
+  const portalList = usePortalCamerasList({ includeDisabled: true });
 
   const visibleCameras = useMemo(() => {
     const list: CameraInfo[] = portalList.map((portal) => {
@@ -207,7 +239,7 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
         name: portal.name || match?.name || portal.id,
         location: portal.location || (match?.location?.startsWith('IP ') ? undefined : match?.location),
         status: match?.status || 'ONLINE',
-        enabled: true,
+        enabled: portal.enabled !== false,
       };
     });
     // Add any extra cameras from backend not in portalList
@@ -218,6 +250,45 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
     });
     return list;
   }, [cameras, portalList]);
+
+  const [cameraOrder, setCameraOrder] = useState<string[]>(() => loadCameraOrder());
+  const [organizing, setOrganizing] = useState(false);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+
+  // Quadros na ordem salva; câmeras novas entram no fim, na ordem original.
+  const orderedCameras = useMemo(() => {
+    const rank = new Map(cameraOrder.map((id, index) => [id, index]));
+    return visibleCameras
+      .map((cam, index) => ({ cam, index }))
+      .sort((a, b) => (rank.get(a.cam.id) ?? 10_000 + a.index) - (rank.get(b.cam.id) ?? 10_000 + b.index))
+      .map(({ cam }) => cam);
+  }, [visibleCameras, cameraOrder]);
+
+  const applyOrder = (ids: string[]) => {
+    setCameraOrder(ids);
+    saveCameraOrder(ids);
+  };
+
+  const moveCamera = (id: string, offset: number) => {
+    const ids = orderedCameras.map((cam) => cam.id);
+    const from = ids.indexOf(id);
+    const to = from + offset;
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    applyOrder(ids);
+  };
+
+  const dropCamera = (targetId: string) => {
+    if (!dragId || dragId === targetId) return;
+    // O quadro arrastado ocupa o lugar do quadro onde foi solto.
+    const ids = orderedCameras.map((cam) => cam.id);
+    const from = ids.indexOf(dragId);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    applyOrder(ids);
+  };
 
   const pollStatus = useCallback(async () => {
     setLoading(true);
@@ -302,7 +373,7 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
       if (response.ok) {
         const saved = await response.json();
         const options = { counting: Boolean(saved.counting), overlay: Boolean(saved.overlay) };
-        setCameraOptions((prev) => ({ ...prev, [id]: options }));
+        setCameraOptions((prev) => ({ ...prev, [id]: { ...prev[id], ...options } }));
         setCamStatus((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], ...options } } : prev));
       }
     } catch (err) {
@@ -312,10 +383,50 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
     }
   };
 
-  // Mosaico: miniatura leve (640px, 12 fps) para nao disputar banda pelo tunel.
-  // Ampliada: resolucao original da camera, todos os quadros.
-  const streamFor = (id: string, highQuality = false) =>
-    `${AI_URL}/portal/${encodeURIComponent(id)}/stream${highQuality ? '?quality=95' : '?width=640&quality=80&fps=12'}`;
+  // Estado mais recente da IA (logo após ligar/desligar) e, sem ele, o cadastro do backend.
+  const isEnabled = (cam: CameraInfo) => {
+    const fromAi = cameraOptions[cam.id]?.enabled;
+    return typeof fromAi === 'boolean' ? fromAi : cam.enabled !== false;
+  };
+
+  const setPower = async (cam: CameraInfo, enabled: boolean) => {
+    if (!enabled && !window.confirm(
+      `Desligar a câmera "${cam.name}"?\n\nEla para de transmitir e de contar pessoas e some do painel de fluxo. ` +
+      'Você pode ligá-la de novo aqui a qualquer momento.',
+    )) return;
+    setPowerBusy(cam.id);
+    setPowerError(null);
+    try {
+      const response = await fetch(`${AI_URL}/portal/${encodeURIComponent(cam.id)}/power`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const saved = await response.json();
+      setCameraOptions((prev) => ({
+        ...prev,
+        [cam.id]: { counting: Boolean(saved.counting), overlay: Boolean(saved.overlay), enabled: Boolean(saved.enabled) },
+      }));
+      if (!enabled) {
+        setPlaying((prev) => { const next = new Set(prev); next.delete(cam.id); return next; });
+        setCamStatus((prev) => { const next = { ...prev }; delete next[cam.id]; return next; });
+        if (activeId === cam.id) setActiveId(null);
+      } else {
+        setPlaying((prev) => new Set(prev).add(cam.id));
+      }
+      notifyCamerasChanged();
+      void pollStatus();
+    } catch (err) {
+      console.warn('Erro ao ligar/desligar câmera:', err);
+      setPowerError(`Não foi possível ${enabled ? 'ligar' : 'desligar'} a câmera "${cam.name}". Tente novamente.`);
+    } finally {
+      setPowerBusy(null);
+    }
+  };
+
+  // Vídeo: <LiveFrame> (quadros em sequência). Mosaico 480 px/4 fps; ampliada 960 px
+  // (1280 em tela cheia)/8 fps. Ver LiveFrame.tsx sobre o limite de conexões do MJPEG.
   const statusFor = (id: string) => camStatus[id];
   const isLive = (st?: CamStatus) => Boolean(st?.running && st.status === 'processing');
 
@@ -371,6 +482,16 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
               <Sliders size={14} /> Calibrar linhas
             </button>
           </div>
+          {viewMode === 'wall' && (
+            <button
+              className={`button-organize ${organizing ? 'active' : ''}`}
+              onClick={() => { setOrganizing((value) => !value); setDragId(null); setDropTargetId(null); }}
+              title="Arraste os quadros ou use as setas para mudar a ordem"
+            >
+              {organizing ? <Check size={14} /> : <LayoutGrid size={14} />}
+              {organizing ? 'Concluir' : 'Organizar quadros'}
+            </button>
+          )}
           <button className="button-primary-action" onClick={() => void pollStatus()} disabled={loading}>
             <RefreshCw size={14} className={loading ? 'spin' : ''} /> Atualizar status
           </button>
@@ -382,7 +503,7 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
       ) : (
         <>
           <div className="camera-summary">
-            <MetricCard label="Câmeras cadastradas" value={visibleCameras.length} note="Total cadastradas no sistema" icon={<Camera size={19} />} tone="blue" trend="CADASTRADAS" />
+            <MetricCard label="Câmeras cadastradas" value={visibleCameras.length} note={`${visibleCameras.filter((c) => !isEnabled(c)).length} desligada(s)`} icon={<Camera size={19} />} tone="blue" trend="CADASTRADAS" />
             <MetricCard label="Em monitoramento" value={Object.values(camStatus).filter((s) => s.running).length} note="Sinal ativo e processamento" icon={<Video size={19} />} tone="mint" trend="MONITORAMENTO" />
             <MetricCard label="Pessoas visíveis" value={Object.values(camStatus).reduce((acc, s) => acc + (s.people_visible ?? 0), 0)} note="Detecções nas câmeras ativas" icon={<Users size={19} />} tone="blue" trend="AO VIVO" />
             <MetricCard label="Entradas hoje" value={globalStats?.totalEntries ?? Object.values(camStatus).reduce((acc, s) => acc + (s.entries ?? 0), 0)} note="Eventos persistidos no sistema" icon={<ArrowDownLeft size={19} />} tone="orange" trend="ENTRADAS" />
@@ -390,7 +511,24 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
             <MetricCard label="Ocupação estimada" value={Math.max(Object.values(camStatus).reduce((acc, s) => acc + (s.people_visible ?? 0), 0), globalStats?.estimatedOccupancy ?? tracking?.estimated_occupancy ?? 0)} note="Pessoas estimadas no local" icon={<Activity size={19} />} tone="mint" trend="AO VIVO" />
           </div>
 
-          <div className="camera-grid">
+          {powerError && (
+            <div className="camera-power-error" role="alert">
+              {powerError}
+              <button type="button" onClick={() => setPowerError(null)} aria-label="Fechar aviso"><X size={14} /></button>
+            </div>
+          )}
+
+          {organizing && (
+            <div className="organize-hint">
+              <GripVertical size={15} />
+              <span>Arraste um quadro até a posição desejada ou use as setas. A ordem fica salva neste navegador.</span>
+              {cameraOrder.length > 0 && (
+                <button type="button" onClick={() => applyOrder([])}>Restaurar ordem original</button>
+              )}
+            </div>
+          )}
+
+          <div className={`camera-grid ${organizing ? 'organizing' : ''}`}>
             {visibleCameras.length === 0 ? (
               <div className="empty-cameras">
                 <Camera size={40} />
@@ -398,13 +536,48 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
                 <p>Cadastre câmeras no backend para iniciar o monitoramento.</p>
               </div>
             ) : (
-              visibleCameras.map((cam) => {
-                const st = statusFor(cam.id);
-                const online = st ? isLive(st) : cam.status === 'ONLINE';
-                const isPlaying = playing.has(cam.id);
+              orderedCameras.map((cam, position) => {
+                const enabled = isEnabled(cam);
+                const st = enabled ? statusFor(cam.id) : undefined;
+                const online = enabled && (st ? isLive(st) : cam.status === 'ONLINE');
+                const isPlaying = enabled && playing.has(cam.id);
+                const busy = powerBusy === cam.id;
                 return (
-                  <article key={cam.id} className={`camera-tile ${online ? 'online' : 'offline'} ${isPlaying ? 'playing' : ''}`}>
+                  <article
+                    key={cam.id}
+                    className={`camera-tile ${enabled ? (online ? 'online' : 'offline') : 'disabled'} ${isPlaying ? 'playing' : ''} ${dragId === cam.id ? 'dragging' : ''} ${organizing && dropTargetId === cam.id && dragId !== cam.id ? 'drop-target' : ''}`}
+                    draggable={organizing}
+                    onDragStart={(e) => { if (!organizing) return; setDragId(cam.id); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', cam.id); }}
+                    onDragOver={(e) => { if (!organizing || !dragId) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (dropTargetId !== cam.id) setDropTargetId(cam.id); }}
+                    onDrop={(e) => { if (!organizing) return; e.preventDefault(); dropCamera(cam.id); setDragId(null); setDropTargetId(null); }}
+                    onDragEnd={() => { setDragId(null); setDropTargetId(null); }}
+                  >
                     <div className="camera-header">
+                      {organizing && (
+                        <div className="organize-controls">
+                          <span className="drag-handle" title="Arraste para mudar a posição"><GripVertical size={16} /></span>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            onClick={() => moveCamera(cam.id, -1)}
+                            disabled={position === 0}
+                            title="Mover para antes"
+                            aria-label={`Mover ${cam.name} para antes`}
+                          >
+                            <ChevronLeft size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            onClick={() => moveCamera(cam.id, 1)}
+                            disabled={position === orderedCameras.length - 1}
+                            title="Mover para depois"
+                            aria-label={`Mover ${cam.name} para depois`}
+                          >
+                            <ChevronRight size={14} />
+                          </button>
+                        </div>
+                      )}
                       <div className="camera-ident">
                         <span className={`cam-chip ${online ? 'online' : 'offline'}`} />
                         <span className="cam-name">{cam.name}</span>
@@ -412,28 +585,57 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
                       <div className="camera-actions">
                         <button
                           className="icon-button"
-                          onClick={() => setEditingCam(cam)}
+                          onClick={() => setEditingCam({ ...cam, enabled })}
                           title="Editar nome e localiza\u00e7\u00e3o da c\u00e2mera"
                         >
                           <Pencil size={13} />
                         </button>
+                        {enabled && (
+                          <>
+                            <button
+                              className={`icon-button ${isPlaying ? 'active' : ''}`}
+                              onClick={() => void togglePlay(cam.id)}
+                              title={isPlaying ? 'Pausar vídeo' : 'Iniciar vídeo'}
+                            >
+                              {isPlaying ? <Pause size={14} /> : <Play size={14} />}
+                            </button>
+                            <button className="icon-button" onClick={() => setActiveId(cam.id)} title="Ampliar câmera">
+                              <Maximize2 size={14} />
+                            </button>
+                          </>
+                        )}
                         <button
-                          className={`icon-button ${isPlaying ? 'active' : ''}`}
-                          onClick={() => void togglePlay(cam.id)}
-                          title={isPlaying ? 'Pausar vídeo' : 'Iniciar vídeo'}
+                          className={`icon-button power-toggle ${enabled ? 'is-on' : 'is-off'}`}
+                          onClick={() => void setPower(cam, !enabled)}
+                          disabled={busy}
+                          title={enabled ? 'Desligar câmera (para vídeo e contagem e some do painel de fluxo)' : 'Ligar câmera'}
+                          aria-label={enabled ? `Desligar câmera ${cam.name}` : `Ligar câmera ${cam.name}`}
                         >
-                          {isPlaying ? <Pause size={14} /> : <Play size={14} />}
-                        </button>
-                        <button className="icon-button" onClick={() => setActiveId(cam.id)} title="Ampliar câmera">
-                          <Maximize2 size={14} />
+                          <Power size={14} className={busy ? 'spin' : ''} />
                         </button>
                       </div>
                     </div>
                     <div className="camera-preview">
-                      {isPlaying && isLive(st) ? (
+                      {!enabled ? (
+                        <div className="camera-placeholder camera-disabled-placeholder">
+                          <div className="placeholder-disabled"><Power size={26} /></div>
+                          <strong className="disabled-title">Câmera desligada</strong>
+                          <span className="placeholder-text">Não transmite, não conta pessoas e não aparece no painel de fluxo.</span>
+                          <button
+                            type="button"
+                            className="button-power-on"
+                            onClick={() => void setPower(cam, true)}
+                            disabled={busy}
+                          >
+                            <Power size={14} /> {busy ? 'Ligando…' : 'Ligar câmera'}
+                          </button>
+                        </div>
+                      ) : isPlaying && isLive(st) ? (
                         <div className="camera-live">
-                          <img
-                            src={streamFor(cam.id)}
+                          <LiveFrame
+                            cameraId={cam.id}
+                            width={480}
+                            fps={4}
                             alt={`Vídeo ao vivo - ${cam.name}`}
                             className="camera-video"
                           />
@@ -479,10 +681,10 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
                       <div className="cam-loc">{cam.location || 'Sem localiza\u00e7\u00e3o'}</div>
                       <div className="cam-status">
                         <span className={`status-text ${online ? 'online' : 'offline'}`}>
-                          {online ? 'Monitorando' : (st?.running ? 'Sem sinal · tentando reconectar' : 'Offline')}
+                          {!enabled ? 'Desligada' : online ? 'Monitorando' : (st?.running ? 'Sem sinal · tentando reconectar' : 'Offline')}
                         </span>
                         <span className="divider">·</span>
-                        <span className="updated">{st ? `${st.fps ?? 0} fps · atraso interno ${st.frame_age_ms ?? 0} ms` : '—'}</span>
+                        <span className="updated">{enabled && st ? `${st.fps ?? 0} fps · atraso interno ${st.frame_age_ms ?? 0} ms` : '—'}</span>
                       </div>
                     </div>
                   </article>
@@ -540,8 +742,10 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
               <div className="detail-video">
                 {isDetailLive ? (
                   <div className="detail-video-inner">
-                    <img
-                      src={streamFor(activeId, true)}
+                    <LiveFrame
+                      cameraId={activeId}
+                      width={detailExpanded ? 1920 : 1280}
+                      fps={8}
                       alt={`Vídeo ao vivo - ${activeCam?.name || activeId}`}
                       className="detail-video-img"
                     />
@@ -642,6 +846,16 @@ export function CameraWall({ cameras, sidebarCollapsed }: { cameras: CameraInfo[
                   {isDetailLive ? <Pause size={15} /> : <Play size={15} />}
                   {isDetailLive ? 'Pausar transmissão' : 'Iniciar transmissão ao vivo'}
                 </button>
+                {activeCam && (
+                  <button
+                    className="button-modal button-power-off"
+                    onClick={() => void setPower(activeCam, false)}
+                    disabled={powerBusy === activeCam.id}
+                    title="Para vídeo e contagem e tira a câmera do painel de fluxo"
+                  >
+                    <Power size={15} /> Desligar câmera
+                  </button>
+                )}
                 <button
                   className="button-modal button-calibrate"
                   onClick={() => { setActiveId(null); setViewMode('portal'); }}

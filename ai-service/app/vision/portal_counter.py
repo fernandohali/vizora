@@ -5,6 +5,8 @@ from math import hypot
 DEFAULT_ENTRY = ((.408, .78), (.569, .78))
 DEFAULT_CONFIRM = ((.43, .70), (.54, .70))
 MARGIN = .004
+# Quanto o pé precisa voltar para fora da linha de entrada para desfazer o cruzamento.
+RETREAT_MARGIN = .03
 
 
 def midpoint(line):
@@ -89,19 +91,23 @@ class DirectionalGate:
         inside = within_quad(foot, self.quad)
         within_lateral = (-0.35 <= lateral_start <= 1.35 or -0.35 <= lateral_end <= 1.35)
 
-        # Retreat check: if moving towards outside by more than 1.5% of frame while not confirmed
-        if previous is not None:
-            prev_entry_d = signed_distance(self.entry, previous, midpoint(self.confirmation))
-            if entry_d < prev_entry_d - 0.015 and confirm_d < 0.02:
-                state.armed = False
-                state.crossed = False
-                return False
+        # Recuo com histerese: só desfaz o "cruzou" quando o pé volta CLARAMENTE para
+        # fora da linha de entrada. Antes, qualquer passo de 1,5% para trás (tremor
+        # normal da caixa/máscara do YOLO) desarmava o track no meio do portal e ele
+        # nunca mais podia ser contado, perdendo a maioria das passagens reais.
+        # Voltar para fora e retornar continua exigindo cruzar a entrada de novo.
+        if state.crossed and entry_d < -RETREAT_MARGIN:
+            state.crossed = False
 
         crossed_entry = False
         crossed_confirmation = False
-        if previous is not None and hypot(foot[0]-previous[0], foot[1]-previous[1]) <= .35:
+        # Calculadas sempre que há posição anterior: as regras de avanço lá embaixo
+        # usam estes valores mesmo quando o pé "salta" (troca de ID no rastreador).
+        prev_entry_d = prev_confirm_d = None
+        if previous is not None:
             prev_entry_d = signed_distance(self.entry, previous, midpoint(self.confirmation))
             prev_confirm_d = -signed_distance(self.confirmation, previous, midpoint(self.entry))
+        if previous is not None and hypot(foot[0]-previous[0], foot[1]-previous[1]) <= .35:
             if prev_entry_d <= MARGIN and entry_d >= -MARGIN:
                 progress = -prev_entry_d / max(1e-6, (entry_d - prev_entry_d))
                 intersection = (previous[0] + progress * (foot[0]-previous[0]),

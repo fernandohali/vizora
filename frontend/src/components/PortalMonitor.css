@@ -52,3 +52,4 @@
 @media(max-width:600px){.cameras-panel .camera-grid{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}}
 @media(max-width:520px){.portal-subtitle{font-size:11px}.portal-legend{gap:10px;font-size:10px}.portal-config-heading{align-items:start;flex-direction:column;gap:4px}.portal-config-heading small{text-align:left}.portal-controls{padding:12px}.portal-metrics div{min-height:78px}.portal-metrics small{font-size:10px}.portal-editor-actions button{flex:1}.portal-line-label{font-size:10px}.portal-edit-label{font-size:8px}}
 @media(max-width:600px){.portal-runtime{padding:13px}.portal-tech-row{gap:6px;font-size:10px}.portal-tech-row strong{font-size:11px}.portal-network-chip{min-height:40px;padding:0 10px;font-size:11px}}
+.portal-stream-error{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;background:rgba(6,12,21,.88);color:#f6c56f;font-size:13px;line-height:1.5}

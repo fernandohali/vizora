@@ -98,7 +98,41 @@ def _camera_options(camera_id: str) -> Dict[str, bool]:
     # Antes, contagem e overlay desligados significavam "só vídeo, sem IA".
     # Esse caso vira analysis=False para não aumentar o uso de CPU.
     analysis = bool(saved.get("analysis", counting or overlay))
-    return {"counting": counting, "overlay": overlay, "analysis": analysis}
+    # enabled=False: câmera desligada pelo operador (sem vídeo, sem IA, fora do painel).
+    enabled = bool(saved.get("enabled", True))
+    return {"counting": counting, "overlay": overlay, "analysis": analysis, "enabled": enabled}
+
+
+WORKER_OPTION_KEYS = ("counting", "overlay", "analysis")
+
+
+def _worker_options(options: Dict[str, bool]) -> Dict[str, bool]:
+    return {key: options[key] for key in WORKER_OPTION_KEYS}
+
+
+def _camera_enabled(camera_id: str) -> bool:
+    return _camera_options(camera_id)["enabled"]
+
+
+def _sync_backend_camera_enabled(camera_id: str, enabled: bool) -> bool:
+    """Grava cameras.enabled no backend (o painel de fluxo esconde as desligadas)."""
+    import requests
+    base = backend_base_url()
+    try:
+        cameras = requests.get(f"{base}/api/cameras", timeout=3).json()
+        current = next((c for c in cameras if c.get("id") == camera_id), None)
+        if current is None:
+            return False
+        body = {
+            "id": camera_id,
+            "name": current.get("name") or camera_id,
+            "location": current.get("location") or "",
+            "rtspUrl": current.get("rtspUrl") or "",
+            "enabled": bool(enabled),
+        }
+        return requests.post(f"{base}/api/cameras", json=body, timeout=3).status_code < 300
+    except Exception:
+        return False
 
 
 def _save_camera_options(camera_id: str, options: Dict[str, bool]) -> None:
@@ -180,7 +214,7 @@ def auto_start_configured_portals():
     saved_geoms = _load_saved_geometries()
     for cam_id, source in _portal_sources().items():
         geom = saved_geoms.get(cam_id, {})
-        if not source or cam_id in portal_workers:
+        if not source or cam_id in portal_workers or not _camera_enabled(cam_id):
             continue
         entry_line = geom.get("entry_line") or [[DEFAULT_ENTRY[0][0], 0.78], [DEFAULT_ENTRY[1][0], 0.78]]
         confirmation_line = geom.get("confirmation_line") or [[DEFAULT_CONFIRM[0][0], 0.71], [DEFAULT_CONFIRM[1][0], 0.71]]
@@ -201,6 +235,8 @@ camera_discovery: Optional[CameraDiscovery] = None
 
 def _start_discovered_camera(cam: dict, source: str) -> None:
     cam_id = cam["id"]
+    if not _camera_enabled(cam_id):
+        return  # desligada pelo operador: a descoberta não religa
     geom = _load_saved_geometries().get(cam_id, {})
     entry_line = geom.get("entry_line") or [[DEFAULT_ENTRY[0][0], 0.78], [DEFAULT_ENTRY[1][0], 0.78]]
     confirmation_line = geom.get("confirmation_line") or [[DEFAULT_CONFIRM[0][0], 0.71], [DEFAULT_CONFIRM[1][0], 0.71]]
@@ -230,6 +266,8 @@ def _start_discovered_camera(cam: dict, source: str) -> None:
 
 
 def _worker_state(cam_id: str) -> Optional[str]:
+    if not _camera_enabled(cam_id):
+        return "disabled"
     worker = portal_workers.get(cam_id)
     if not worker or not worker.is_running:
         return None
@@ -248,6 +286,78 @@ def start_camera_discovery():
         interval=float(os.getenv("UEFLUX_DISCOVERY_INTERVAL", "20")),
     )
     camera_discovery.start()
+
+
+# ------------------------------------------------------------------
+# Vigia: câmera cujo processamento PAROU por erro (não queda de rede, que o
+# próprio worker já reconecta) volta sozinha, com espera crescente
+# (10 s, 20 s, 40 s ... até 10 min) para não entrar em laço se o erro persistir.
+# ------------------------------------------------------------------
+import logging  # noqa: E402
+import threading  # noqa: E402
+
+watchdog_log = logging.getLogger("ueflux.watchdog")
+_watchdog_state: Dict[str, Dict[str, float]] = {}
+_watchdog_stop = threading.Event()
+WATCHDOG_FIRST_DELAY = 10.0
+WATCHDOG_MAX_DELAY = 600.0
+
+
+def _watchdog_tick(now: Optional[float] = None) -> None:
+    now = time.monotonic() if now is None else now
+    for cam_id, worker in list(portal_workers.items()):
+        state = _watchdog_state.get(cam_id)
+        if worker.is_running or worker.status != "error" or not _camera_enabled(cam_id):
+            # Funcionando há 10 min desde o último religamento: zera a espera.
+            if state and worker.status == "processing" and now - state["restarted_at"] > WATCHDOG_MAX_DELAY:
+                _watchdog_state.pop(cam_id, None)
+            continue
+        if state is None:
+            state = _watchdog_state[cam_id] = {
+                "delay": WATCHDOG_FIRST_DELAY, "next_at": now + WATCHDOG_FIRST_DELAY,
+                "restarted_at": 0.0, "restarts": 0.0,
+            }
+        if now < state["next_at"]:
+            continue
+        watchdog_log.warning("camera %s parou com erro (%s); religando (tentativa %d)",
+                             cam_id, worker.error, int(state["restarts"]) + 1)
+        try:
+            portal_start(PortalRequest(camera_id=cam_id))
+        except Exception:
+            watchdog_log.exception("falha ao religar camera %s", cam_id)
+        state["restarts"] += 1
+        state["restarted_at"] = now
+        state["delay"] = min(WATCHDOG_MAX_DELAY, state["delay"] * 2)
+        state["next_at"] = now + state["delay"]
+
+
+def _watchdog_loop() -> None:
+    while not _watchdog_stop.wait(5.0):
+        try:
+            _watchdog_tick()
+        except Exception:
+            watchdog_log.exception("falha no vigia de cameras")
+
+
+@app.on_event("startup")
+def start_camera_watchdog():
+    if os.getenv("UEFLUX_CAMERA_WATCHDOG", "1") in ("0", "false", "no"):
+        return
+    threading.Thread(target=_watchdog_loop, daemon=True, name="camera-watchdog").start()
+
+
+@app.on_event("shutdown")
+def stop_camera_watchdog():
+    _watchdog_stop.set()
+
+
+@app.get("/portal/watchdog")
+def camera_watchdog_status():
+    now = time.monotonic()
+    return {
+        cam_id: {"restarts": int(s["restarts"]), "next_retry_in_s": max(0, round(s["next_at"] - now))}
+        for cam_id, s in _watchdog_state.items()
+    }
 
 
 @app.get("/portal/discovery")
@@ -512,6 +622,8 @@ def stop_camera(camera_id: str):
 
 @app.post("/portal/start")
 def portal_start(req: PortalRequest):
+    if not _camera_enabled(req.camera_id):
+        raise HTTPException(409, "Câmera desligada. Ligue-a na Visão das câmeras.")
     saved_geom = _load_saved_geometries().get(req.camera_id, {})
     source = req.source or os.getenv(PORTAL_SOURCE_ENV.get(req.camera_id, ""), "") or str(saved_geom.get("source", ""))
     parsed = urlparse(source)
@@ -599,6 +711,35 @@ def portal_options_all():
     return {cam_id: _camera_options(cam_id) for cam_id in saved}
 
 
+class CameraPowerRequest(BaseModel):
+    enabled: bool
+
+
+@app.post("/portal/{camera_id}/power")
+def portal_power(camera_id: str, req: CameraPowerRequest):
+    """Liga/desliga a câmera. Desligada: para vídeo e IA, não volta sozinha
+    (nem no reinício nem pela descoberta) e some do painel de fluxo."""
+    if camera_id not in _portal_sources():
+        raise HTTPException(404, "Câmera não encontrada")
+    options = _camera_options(camera_id)
+    options["enabled"] = bool(req.enabled)
+    _save_camera_options(camera_id, options)
+    worker = portal_workers.get(camera_id)
+    if not req.enabled:
+        if worker:
+            worker.stop()
+            portal_workers.pop(camera_id, None)
+        if global_tracker is not None:
+            global_tracker.set_visible(camera_id, [])
+    elif not (worker and worker.is_running):
+        try:
+            portal_start(PortalRequest(camera_id=camera_id))
+        except HTTPException:
+            pass  # sem fonte configurada: fica ligada e a descoberta inicia quando achar
+    synced = _sync_backend_camera_enabled(camera_id, req.enabled)
+    return {"camera_id": camera_id, **options, "saved_in_backend": synced}
+
+
 @app.post("/portal/{camera_id}/options")
 def portal_options_update(camera_id: str, req: CameraOptionsRequest):
     options = _camera_options(camera_id)
@@ -612,7 +753,7 @@ def portal_options_update(camera_id: str, req: CameraOptionsRequest):
     worker = portal_workers.get(camera_id)
     synced = None
     if worker:
-        worker.update_options(**options)
+        worker.update_options(**_worker_options(options))
         if req.counting is not None:
             # Ativar/desativar a linha é configuração persistente do backend.
             synced = line_sync.push_line_config(camera_id, worker.line.to_dict(), event_id=worker.line.event_id)
@@ -636,8 +777,9 @@ def _encoded_variant(worker, width: int, quality: int):
     if width <= 0 and quality >= 95:
         return worker.snapshot(quality)
     with worker.lock:
-        img = worker.frame_image
-        index = worker.frame_index
+        # Antes do primeiro quadro o atributo ainda pode não existir.
+        img = getattr(worker, "frame_image", None)
+        index = getattr(worker, "frame_index", 0)
     if img is None:
         return None, index
     cache = worker.__dict__.setdefault("_stream_variants", {})
@@ -716,6 +858,31 @@ def portal_stream(
                              headers={"Cache-Control": "no-store"})
 
 
+@app.get("/portal/{camera_id}/frame.jpg")
+def portal_frame(
+    camera_id: str,
+    quality: int = Query(default=70, ge=50, le=95),
+    width: int = Query(default=960, ge=0, le=3840),
+):
+    """Um quadro JPEG (o mais recente). O painel pede quadros em sequência em vez
+    de manter um MJPEG aberto: cada câmera em MJPEG prende uma conexão HTTP para
+    sempre e o navegador só abre 6 por endereço, então o mosaico esgotava as
+    conexões e o vídeo ampliado/portal ficava preto esperando na fila."""
+    from fastapi import Response
+    worker = portal_workers.get(camera_id)
+    if not worker or not worker.is_running:
+        raise HTTPException(404, "Câmera não iniciada")
+    headers = {"Cache-Control": "no-store", "X-Frame-Index": "0",
+               "X-Camera-Status": str(worker.status or "")}
+    data, index = _encoded_variant(worker, width, quality) if worker.status == "processing" else (None, 0)
+    if not data:
+        headers["X-Camera-Status"] = worker.status or "connecting"
+        return Response(_placeholder_jpeg(worker.status or "connecting"), media_type="image/jpeg",
+                        status_code=503, headers=headers)
+    headers["X-Frame-Index"] = str(index)
+    return Response(data, media_type="image/jpeg", headers=headers)
+
+
 @app.post("/portal/{camera_id}/stop")
 def portal_stop(camera_id: str):
     worker = portal_workers.get(camera_id)
@@ -723,3 +890,26 @@ def portal_stop(camera_id: str):
         raise HTTPException(404, "Câmera não encontrada")
     worker.stop()
     return worker.metrics()
+
+
+# ------------------------------------------------------------------
+# Zonas de calor: permanência (pessoa-segundos) por célula da imagem de cada câmera.
+# ------------------------------------------------------------------
+from app.vision.heatmap import HEATMAP  # noqa: E402
+
+
+@app.get("/heatmap")
+def heatmap(window: int = Query(default=60, ge=1, le=1440)):
+    """Grade de permanência por câmera nos últimos `window` minutos."""
+    return HEATMAP.query(window)
+
+
+@app.post("/heatmap/reset")
+def heatmap_reset(camera_id: Optional[str] = None):
+    HEATMAP.reset(camera_id)
+    return {"reset": camera_id or "all"}
+
+
+@app.on_event("shutdown")
+def heatmap_save_on_shutdown():
+    HEATMAP.save()

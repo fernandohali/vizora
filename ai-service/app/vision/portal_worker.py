@@ -25,6 +25,7 @@ from app.vision.portal_counter import (DirectionalGate, DEFAULT_ENTRY, DEFAULT_C
                                        within_quad, signed_distance, midpoint, segment_position)
 from app.vision.global_tracking import AppearanceEncoder
 from app.vision.passage_rules import LineConfig, PassageEvaluator
+from app.vision.heatmap import HEATMAP
 
 DEFAULT_ROI = [[0.408, 0.78], [0.569, 0.78], [0.513, 0.47], [0.443, 0.47]]
 torch.set_num_threads(max(1, int(os.getenv("UEFLUX_TORCH_THREADS", "2"))))
@@ -205,6 +206,7 @@ class PortalWorker:
         self.exits = 0
         self.people_visible = 0
         self.frame = None
+        self.frame_image = None  # último quadro anotado (numpy); usado pelos quadros sob demanda
         self.frame_index = 0
         self.frame_times = deque(maxlen=30)
         self.lock = threading.Lock()
@@ -467,7 +469,11 @@ class PortalWorker:
             tracker = sv.ByteTrack(
                 track_activation_threshold=0.35,
                 lost_track_buffer=180,
-                minimum_matching_threshold=0.25,
+                # Custo = 1 - IoU. 0.25 exigia 75% de sobreposicao entre quadros: a 10-20 fps
+                # uma pessoa andando ganhava um ID novo a cada quadro e nunca atravessava
+                # as duas linhas com o mesmo ID (quase nenhuma passagem era contada).
+                # 0.8 e o padrao do ByteTrack (aceita a partir de 20% de sobreposicao).
+                minimum_matching_threshold=0.8,
                 minimum_consecutive_frames=3,
             )
             last_sequence = 0
@@ -633,6 +639,7 @@ class PortalWorker:
                             continue
 
                         visible_non_static_tids.append(tracker_id)
+                        HEATMAP.add(self.camera_id, foot, processing_started)  # zonas de calor
                         now_mono = time.monotonic()
 
                         # 1. Continuidade espacial (45s): se o ByteTrack recriar o tracker_id para a mesma pessoa na sala

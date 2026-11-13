@@ -240,7 +240,9 @@ export function SavedPeople({ cameras }: { cameras: CameraInfo[] }) {
         }
       }
 
-      const list = Array.from(mergedMap.values());
+      // Só aparece quem tem rosto confirmado (foto salva pela IA após o YuNet validar
+      // olhos, nariz e boca) ou foto enviada pelo operador. Sem rosto não vira perfil.
+      const list = Array.from(mergedMap.values()).filter((p) => Boolean(p.lastSnapshot));
       list.sort((a, b) => {
         const timeA = typeof a.lastSeen === 'number' ? a.lastSeen : new Date(a.lastSeen).getTime();
         const timeB = typeof b.lastSeen === 'number' ? b.lastSeen : new Date(b.lastSeen).getTime();

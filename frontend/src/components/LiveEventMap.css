@@ -1468,3 +1468,14 @@
     height: 62vh;
   }
 }
+
+/* Zonas de calor (Mapa 3D) */
+.heat-legend{position:absolute;right:14px;bottom:14px;z-index:5;width:230px;padding:11px 12px;border-radius:10px;background:rgba(9,14,32,.88);border:1px solid #27305e;color:#dbe4f3;font-size:11px;backdrop-filter:blur(6px)}
+.heat-legend-title{font-weight:700;font-size:11px;margin-bottom:8px;color:#eef3fb}
+.heat-window{display:flex;gap:4px;margin-bottom:9px}
+.heat-window button{flex:1;padding:5px 0;border-radius:6px;border:1px solid #2a3366;background:#0f1530;color:#a9b6cf;font-size:10px;cursor:pointer}
+.heat-window button.active{background:linear-gradient(135deg,#22c8f5,#5b6cff 55%,#8b4dff);border-color:transparent;color:#fff}
+.heat-scale{display:flex;align-items:center;gap:6px;margin-bottom:7px;font-size:9px;color:#8f9cb5}
+.heat-scale i{flex:1;height:7px;border-radius:4px;background:linear-gradient(90deg,#22c8f5,#34d399,#facc15,#f97316,#ef4444)}
+.heat-legend small{display:block;font-size:9.5px;line-height:1.35;color:#8f9cb5}
+@media (max-width:640px){.heat-legend{left:10px;right:10px;width:auto;bottom:10px}}

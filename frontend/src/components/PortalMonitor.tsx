@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { LiveFrame } from './LiveFrame';
 import { Check, Pencil, Play, RotateCcw, Square, Video, X, Layers } from 'lucide-react';
 import { DEFAULT_GEOMETRY, PortalGeometryEditor, validateGeometry, type PortalGeometry } from './PortalGeometryEditor';
 import { PORTAL_CAMERAS, usePortalCamerasList } from './portalCameras';
@@ -34,6 +35,7 @@ export function PortalMonitor() {
   const [cameraId, setCameraId] = useState<string>(INITIAL_CAMERA);
   const [activeId, setActiveId] = useState<string>(INITIAL_CAMERA);
   const [status, setStatus] = useState<Status | null>(null);
+  const [streamFailed, setStreamFailed] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [busy, setBusy] = useState(false);
@@ -80,6 +82,7 @@ export function PortalMonitor() {
     setCameraId(id);
     setActiveId(id);
     setStatus(null);
+    setStreamFailed(false);
     const saved = storedGeometry(id);
     setGeometry(saved);
     setApplied(saved);
@@ -96,8 +99,15 @@ export function PortalMonitor() {
   const start = async () => {
     if (geometryError) { setError(geometryError); return; }
     if (!hasSource) { setError('Configure a fonte RTSP desta câmera para iniciar o vídeo.'); return; }
-    setBusy(true); setError(''); setFeedback('');
+    setBusy(true); setError(''); setFeedback(''); setStreamFailed(false);
     try {
+      const powerResponse = await fetch(AI_URL + '/portal/' + encodeURIComponent(cameraId) + '/power', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      });
+      const powerData = await powerResponse.json().catch(() => ({}));
+      if (!powerResponse.ok) throw new Error(typeof powerData.detail === 'string' ? powerData.detail : 'Não foi possível ligar a câmera selecionada.');
       const response = await fetch(AI_URL + '/portal/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -167,8 +177,11 @@ export function PortalMonitor() {
       <div className="portal-preview-column">
         <div className="portal-view">
           {running
-            ? <img src={AI_URL + '/portal/' + encodeURIComponent(activeId) + '/stream'} alt="Vídeo da câmera com detecção de pessoas" />
-            : <div className="portal-placeholder"><Video size={32} /><strong>Aguardando câmera</strong><span>Inicie o teste para visualizar as pessoas.</span></div>}
+            ? <>
+                <LiveFrame key={activeId} cameraId={activeId} width={1280} fps={6} alt="Vídeo da câmera com detecção de pessoas" />
+                {streamFailed && <div className="portal-stream-error" role="status">Não foi possível receber o vídeo desta câmera. Verifique a conexão e tente novamente.</div>}
+              </>
+            : <div className="portal-placeholder"><Video size={32} /><strong>Aguardando câmera</strong><span>Selecione uma câmera e clique em “Iniciar teste” para abrir o vídeo.</span></div>}
           <PortalGeometryEditor geometry={editing ? geometry : serverGeometry ?? applied} onChange={setGeometry} editing={editing} />
           {editing && <div className="portal-line-label confirmation" style={{ left: `${lineCenter(geometry.confirmation_line)}%`, top: `${lineY(geometry.confirmation_line)}%` }}>Confirmação</div>}
           {editing && <div className="portal-line-label entry" style={{ left: `${lineCenter(geometry.entry_line)}%`, top: `${lineY(geometry.entry_line)}%` }}>Entrada</div>}

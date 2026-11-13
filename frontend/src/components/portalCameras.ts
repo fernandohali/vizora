@@ -5,6 +5,8 @@ export interface PortalCameraItem {
   name: string;
   location?: string;
   rtspUrl?: string;
+  /** false = desligada pelo operador na Visão das câmeras. */
+  enabled?: boolean;
 }
 
 export const PORTAL_CAMERAS: PortalCameraItem[] = [
@@ -60,24 +62,34 @@ const API_URL = import.meta.env.VITE_API_URL ?? (typeof window === 'undefined' |
 let backendCameras: PortalCameraItem[] = [];
 
 /** Portas fixas + câmeras extras cadastradas no backend; completa o local das portas com o do backend. */
-function mergeWithBackend(base: PortalCameraItem[]): PortalCameraItem[] {
-  const merged = base.map((cam) => {
+function mergeWithBackend(base: PortalCameraItem[], includeDisabled: boolean): PortalCameraItem[] {
+  const merged: PortalCameraItem[] = base.map((cam) => {
     const remote = backendCameras.find((b) => b.id === cam.id);
-    return remote && !cam.location ? { ...cam, location: remote.location } : cam;
+    const withLocation = remote && !cam.location ? { ...cam, location: remote.location } : cam;
+    return { ...withLocation, enabled: remote?.enabled !== false };
   });
   backendCameras.forEach((remote) => {
     if (!merged.some((cam) => cam.id === remote.id)) merged.push(remote);
   });
-  return merged;
+  return includeDisabled ? merged : merged.filter((cam) => cam.enabled !== false);
 }
 
-export function usePortalCamerasList(): PortalCameraItem[] {
-  const [list, setList] = useState<PortalCameraItem[]>(() => mergeWithBackend(loadPortalCameras()));
+/** Pede a todas as listas abertas nesta aba que releiam o backend (ex.: após ligar/desligar). */
+export function notifyCamerasChanged() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(EVENT_NAME));
+}
+
+/**
+ * Câmeras do sistema. Por padrão omite as desligadas pelo operador (painel de fluxo,
+ * monitor do portal etc.); a Visão das câmeras usa includeDisabled para poder religá-las.
+ */
+export function usePortalCamerasList({ includeDisabled = false }: { includeDisabled?: boolean } = {}): PortalCameraItem[] {
+  const [list, setList] = useState<PortalCameraItem[]>(() => mergeWithBackend(loadPortalCameras(), includeDisabled));
 
   useEffect(() => {
     let mounted = true;
     const handleUpdate = () => {
-      setList(mergeWithBackend(loadPortalCameras()));
+      setList(mergeWithBackend(loadPortalCameras(), includeDisabled));
     };
     const fetchBackend = async () => {
       try {
@@ -86,24 +98,25 @@ export function usePortalCamerasList(): PortalCameraItem[] {
         const data = await response.json();
         if (!Array.isArray(data)) return;
         backendCameras = data
-          .filter((c: any) => c && typeof c.id === 'string' && c.enabled !== false)
-          .map((c: any) => ({ id: c.id, name: c.name || c.id, location: c.location || undefined }));
+          .filter((c: any) => c && typeof c.id === 'string')
+          .map((c: any) => ({ id: c.id, name: c.name || c.id, location: c.location || undefined, enabled: c.enabled !== false }));
         if (mounted) handleUpdate();
       } catch {
         // backend indisponível: mantém a lista local
       }
     };
+    const handleChanged = () => { handleUpdate(); void fetchBackend(); };
     void fetchBackend();
     const timer = window.setInterval(() => { void fetchBackend(); }, 30000);
-    window.addEventListener(EVENT_NAME, handleUpdate);
+    window.addEventListener(EVENT_NAME, handleChanged);
     window.addEventListener('storage', handleUpdate);
     return () => {
       mounted = false;
       window.clearInterval(timer);
-      window.removeEventListener(EVENT_NAME, handleUpdate);
+      window.removeEventListener(EVENT_NAME, handleChanged);
       window.removeEventListener('storage', handleUpdate);
     };
-  }, []);
+  }, [includeDisabled]);
 
   return list;
 }

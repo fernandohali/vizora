@@ -255,7 +255,7 @@ class AppearanceEncoder:
 class GlobalTracker:
     def __init__(self, routes=None, threshold=0.48, margin=0.02, retention_seconds=3600,
                  probable_threshold=0.36, same_camera_seconds=3600, same_camera_distance=1.0,
-                 reversal_guard_seconds=5):
+                 reversal_guard_seconds=5, duplicate_window_seconds=15):
         self.routes = routes or {}
         self.threshold = threshold
         self.margin = margin
@@ -264,6 +264,12 @@ class GlobalTracker:
         self.same_camera_seconds = same_camera_seconds
         self.same_camera_distance = same_camera_distance
         self.reversal_guard_seconds = reversal_guard_seconds
+        # Mesmo ID e mesmo sentido dentro desta janela = a mesma passagem vista de novo
+        # (outra câmera do mesmo portal ou o track perdido e recuperado). Fora dela é uma
+        # passagem nova: antes o bloqueio valia até o sentido contrário (até 1 h), e como a
+        # associação visual junta pessoas parecidas no mesmo ID, ~metade das passagens
+        # reais de um evento cheio era descartada como "duplicada".
+        self.duplicate_window_seconds = duplicate_window_seconds
         self.lock = threading.RLock()
         self.people = {}
         self.local = {}
@@ -585,15 +591,15 @@ class GlobalTracker:
                 self.events.append({'global_id': global_id, 'camera_id': camera_id,
                                     'timestamp': at, 'type': 'rapid_reversal', 'counted': False})
                 return False
+            accepted = not (previous == event_type and person['last_event_at'] is not None
+                            and at - person['last_event_at'] < self.duplicate_window_seconds)
             if event_type == 'ENTRY':
-                accepted = person['last_event'] != 'ENTRY'
                 if accepted:
                     person['entered'] = True
                     person['visits'] += 1
                     self.session_entries += 1
                     self.occupancy += 1
             else:
-                accepted = person['last_event'] != 'EXIT'
                 if accepted:
                     person['entered'] = False
                     self.session_exits += 1
@@ -612,10 +618,11 @@ class GlobalTracker:
             self._expire(time.time() if at is None else at)
             people_list = []
             for p in sorted(self.people.values(), key=lambda item: item['last_seen'], reverse=True):
-                # Apenas exibe em "Pessoas salvas" quem realmente cruzou o portal OU teve rosto humano real detectado
-                has_confirmed_passage = p['visits'] > 0 or p['entered']
+                # "Pessoas salvas" só lista quem tem rosto humano confirmado pelo YuNet
+                # (olhos, nariz e boca) e foto salva. Passagens sem rosto continuam
+                # contando no fluxo e no histórico; só não viram um perfil.
                 has_verified_face = bool(p.get('has_face')) and bool(p.get('snapshot'))
-                if not has_confirmed_passage and not has_verified_face:
+                if not has_verified_face:
                     continue
                 person_id = p['id']
                 history = [e for e in self.events if e.get('global_id') == person_id][-10:]
@@ -734,4 +741,5 @@ def tracker_from_env():
         retention_seconds=int(os.getenv('UEFLUX_ID_RETENTION_SECONDS', '3600')),
         probable_threshold=min(raw_probable, 0.38),
         reversal_guard_seconds=float(os.getenv('UEFLUX_REVERSAL_GUARD_SECONDS', '5')),
+        duplicate_window_seconds=float(os.getenv('UEFLUX_DUPLICATE_WINDOW_SECONDS', '15')),
     )

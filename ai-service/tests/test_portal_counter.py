@@ -94,6 +94,26 @@ class TestDirectionalGate(unittest.TestCase):
         self.assertEqual(sum(self.path(42, p2)), 1)
         self.assertEqual(sum(self.path(43, p3)), 1)
 
+    def test_backward_jitter_inside_portal_still_counts(self):
+        # Tremor normal da deteccao: o pe "volta" alguns pixels no meio do portal.
+        # Antes isso desarmava o track e a passagem real era perdida.
+        pts = [(.485, .84), (.485, .80), (.485, .76), (.485, .74), (.485, .765),
+               (.485, .73), (.485, .755), (.485, .71), (.485, .69), (.485, .66)]
+        self.assertEqual(sum(self.path(51, pts)), 1)
+
+    def test_leaving_and_reentering_requires_new_entry_crossing(self):
+        # Entra ate o meio, sai claramente e volta: conta uma unica vez.
+        pts = [(.485, .84), (.485, .76), (.485, .74), (.485, .84), (.485, .86),
+               (.485, .80), (.485, .76), (.485, .72), (.485, .66)]
+        self.assertEqual(sum(self.path(52, pts)), 1)
+
+    def test_large_jump_does_not_crash(self):
+        # Troca de ID no rastreador: o pé do mesmo track "salta" mais de 35% da tela.
+        # Antes isso gerava UnboundLocalError e a câmera parava de processar.
+        # Já cruzou a entrada e o pé salta para além da confirmação.
+        pts = [(.485, .84), (.485, .76), (.485, .30)]
+        self.path(53, pts)  # não pode lançar exceção
+
     def test_old_track_expires(self):
         self.gate.update(13, (.48, .85), 0)
         self.gate.expire(181)

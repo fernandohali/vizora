@@ -7,6 +7,8 @@ import { camerasRouter } from './routes/cameras.js';
 import { statsRouter } from './routes/stats.js';
 import { monitoredEventsRouter } from './routes/monitoredEvents.js';
 import { countingLinesRouter } from './routes/countingLines.js';
+import { occupancyRouter } from './routes/occupancy.js';
+import { reportsRouter } from './routes/reports.js';
 
 export const app = express();
 
@@ -23,6 +25,8 @@ app.use('/api/cameras', camerasRouter);
 app.use('/api/stats', statsRouter);
 app.use('/api/monitored-events', monitoredEventsRouter);
 app.use('/api/counting-lines', countingLinesRouter);
+app.use('/api/occupancy', occupancyRouter);
+app.use('/api/reports', reportsRouter);
 
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'UEFlux IA Backend Gateway' });

@@ -11,6 +11,7 @@ import { EventReplay } from './components/EventReplay';
 import { PortalMonitor } from './components/PortalMonitor';
 import { GlobalTracking } from './components/GlobalTracking';
 import { usePortalCamerasList } from './components/portalCameras';
+import { OccupancyOverview, type OccupancyReport } from './components/OccupancyOverview';
 import {
   Activity, ArrowDownLeft, ArrowUpRight, Camera, ChevronRight, PanelLeftClose, PanelLeftOpen,
   Clock3, Download, Radio, RefreshCw, ShieldCheck,
@@ -29,6 +30,8 @@ type Stats = {
   onlineCameras: number;
   totalCameras: number;
   lastUpdated: string;
+  /** Ocupação por área calculada no backend (fonte da verdade). */
+  areaOccupancy?: OccupancyReport;
 };
 type Event = {
   id: string | number;
@@ -40,7 +43,7 @@ type Event = {
   validated?: boolean;
   globalId?: string;
 };
-type CameraInfo = { id: string; name: string; location?: string; status?: string };
+type CameraInfo = { id: string; name: string; location?: string; status?: string; enabled?: boolean };
 
 const initialStats: Stats = {
   totalEntries: 0,
@@ -147,29 +150,64 @@ function App() {
     }
   }, []);
 
+  // Indicadores vêm sempre do backend. Antes o painel somava +1 a cada evento do
+  // socket e divergia do banco (eventos perdidos na reconexão, reenvios da fila).
+  const refreshStats = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/stats/realtime`);
+      if (response.ok) { setStats(await response.json()); setLiveData(true); }
+    } catch {
+      setLiveData(false);
+    }
+  }, []);
+
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => setClock(new Date()), 1000);
-    const socket = io(API_URL, { reconnectionAttempts: 5, timeout: 3000 });
-    socket.on('connect', () => setConnected(true));
+    const statsTimer = window.setInterval(() => { if (!document.hidden) void refreshStats(); }, 15000);
+    let statsDebounce: number | undefined;
+    const scheduleStats = () => {
+      window.clearTimeout(statsDebounce);
+      statsDebounce = window.setTimeout(() => { void refreshStats(); }, 800);
+    };
+    const socket = io(API_URL, { reconnectionAttempts: Infinity, reconnectionDelayMax: 10000, timeout: 5000 });
+    socket.on('connect', () => { setConnected(true); scheduleStats(); });
     socket.on('disconnect', () => setConnected(false));
     socket.on('ACCESS_EVENT', (event: Event) => {
       setLiveData(true);
       setEvents((previous) => [event, ...previous.filter((item) => item.id !== event.id)].slice(0, 8));
-      setStats((previous) => {
-        const entry = event.eventType === 'ENTRY';
-        const totalEntries = previous.totalEntries + Number(entry);
-        const totalExits = previous.totalExits + Number(!entry);
-        return { ...previous, totalEntries, totalExits, estimatedOccupancy: Math.max(0, totalEntries - totalExits), lastUpdated: event.timestamp };
-      });
+      scheduleStats();
+    });
+    socket.on('OCCUPANCY_UPDATED', scheduleStats);
+    // Ligar/desligar (ou editar) uma câmera chega por aqui: o painel atualiza na hora.
+    socket.on('CAMERA_STATUS', (camera: CameraInfo) => {
+      if (!camera || typeof camera.id !== 'string') return;
+      setCameras((previous) => previous.some((item) => item.id === camera.id)
+        ? previous.map((item) => (item.id === camera.id ? { ...item, ...camera } : item))
+        : [...previous, camera]);
     });
     const onHashChange = () => {
       const hash = window.location.hash.replace('#', '');
       setActiveSection(hash || 'painel');
     };
     window.addEventListener('hashchange', onHashChange);
-    return () => { window.clearInterval(timer); socket.disconnect(); window.removeEventListener('hashchange', onHashChange); };
-  }, [refresh]);
+    return () => {
+      window.clearInterval(timer);
+      window.clearInterval(statsTimer);
+      window.clearTimeout(statsDebounce);
+      socket.disconnect();
+      window.removeEventListener('hashchange', onHashChange);
+    };
+  }, [refresh, refreshStats]);
+
+  // Com portões definidos, entradas/saídas do painel são as do local (portões);
+  // sem isso, o total de passagens de todas as câmeras (comportamento anterior).
+  const occupancyReport = stats.areaOccupancy;
+  const siteConfigured = Boolean(occupancyReport?.site.configured);
+  const siteEntries = siteConfigured ? occupancyReport!.site.entries : stats.totalEntries;
+  const siteExits = siteConfigured ? occupancyReport!.site.exits : stats.totalExits;
+  const siteOccupancy = occupancyReport ? occupancyReport.site.value : stats.estimatedOccupancy;
+  const cameraHealth = occupancyReport?.cameraHealth;
 
   const visiblePeople = useMemo(
     () => Object.values(portalLive).reduce((total, camera) => total + (camera.running ? camera.people : 0), 0),
@@ -184,8 +222,10 @@ function App() {
       status: portalLive[id]?.running ? 'ONLINE' : (existing?.status || 'OFFLINE'),
     };
   });
+  // Câmeras desligadas pelo operador na Visão das câmeras (cameras.enabled = false).
+  const disabledCameraIds = new Set(cameras.filter((camera) => camera.enabled === false).map((camera) => camera.id));
   // Portas fixas + câmeras extras cadastradas no backend (ex.: câmeras avulsas da VLAN).
-  const cameraList = [
+  const allCameraList = [
     ...portalCameraList,
     ...cameras
       .filter((camera) => !portalCameraList.some((portal) => portal.id === camera.id))
@@ -194,12 +234,15 @@ function App() {
         status: portalLive[camera.id]?.running ? 'ONLINE' : 'OFFLINE',
       })),
   ];
+  // Painel de fluxo e visões ao vivo mostram só as ligadas; histórico e a própria
+  // Visão das câmeras recebem a lista completa.
+  const cameraList = allCameraList.filter((camera) => !disabledCameraIds.has(camera.id));
   const displayedOnlineCameras = cameraList.filter(camera => camera.status === 'ONLINE').length;
   const flowData = useMemo(() => [
-    { label: 'Entradas', value: stats.totalEntries, color: '#1688ee' },
-    { label: 'Saídas', value: stats.totalExits, color: '#f6a96b' },
-  ], [stats.totalEntries, stats.totalExits]);
-  const flowDomain = Math.max(stats.totalEntries, stats.totalExits, 1) * 1.16;
+    { label: 'Entradas', value: siteEntries, color: '#1688ee' },
+    { label: 'Saídas', value: siteExits, color: '#f6a96b' },
+  ], [siteEntries, siteExits]);
+  const flowDomain = Math.max(siteEntries, siteExits, 1) * 1.16;
 
   const isCamerasView = activeSection === 'cameras' || activeSection === 'portal';
   const isEventsView = activeSection === 'eventos';
@@ -317,7 +360,7 @@ function App() {
         {/* VIEW 1: CÂMERAS - Sem o painel de fluxo, apenas as câmeras */}
         {isCamerasView && (
           <div className="content-wrap" id="cameras">
-            <CameraWall cameras={cameraList} sidebarCollapsed={sidebarCollapsed} />
+            <CameraWall cameras={allCameraList} sidebarCollapsed={sidebarCollapsed} />
             <footer className="page-footer">
               <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
@@ -328,7 +371,7 @@ function App() {
         {/* VIEW 2: HISTÓRICO DE ACESSOS */}
         {isEventsView && (
           <div className="content-wrap" id="eventos">
-            <EventHistory cameras={cameraList} />
+            <EventHistory cameras={allCameraList} />
             <footer className="page-footer">
               <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
@@ -339,7 +382,7 @@ function App() {
         {/* VIEW 3: PESSOAS SALVAS E IDENTIFICADAS */}
         {isPeopleView && (
           <div className="content-wrap" id="pessoas">
-            <SavedPeople cameras={cameraList} />
+            <SavedPeople cameras={allCameraList} />
             <footer className="page-footer">
               <span>VIZORA <b>·</b> Universidade Estadual do Sudoeste da Bahia</span>
               <span>Última sincronização: {formatTime(stats.lastUpdated || clock.toISOString())}</span>
@@ -434,24 +477,26 @@ function App() {
               />
               <MetricCard
                 label="Entradas hoje"
-                value={formatNumber(stats.totalEntries)}
-                note="Pessoas que acessaram o local"
+                value={formatNumber(siteEntries)}
+                note={siteConfigured ? 'Pelos portões do local' : 'Todas as câmeras (defina os portões)'}
                 icon={<ArrowDownLeft size={19} />}
                 tone="mint"
                 trend="ENTRADAS"
               />
               <MetricCard
                 label="Saídas hoje"
-                value={formatNumber(stats.totalExits)}
-                note="Pessoas que deixaram o local"
+                value={formatNumber(siteExits)}
+                note={siteConfigured ? 'Pelos portões do local' : 'Todas as câmeras (defina os portões)'}
                 icon={<ArrowUpRight size={19} />}
                 tone="orange"
                 trend="SAÍDAS"
               />
               <MetricCard
                 label="Ocupação estimada"
-                value={formatNumber(Math.max(visiblePeople, stats.estimatedOccupancy, globalTracking?.estimated_occupancy ?? 0))}
-                note="Pessoas estimadas no local"
+                value={formatNumber(siteOccupancy)}
+                note={occupancyReport && occupancyReport.site.peak > 0
+                  ? `Pico ${occupancyReport.scope.kind === 'event' ? 'do evento' : 'hoje'}: ${formatNumber(occupancyReport.site.peak)}${occupancyReport.site.peakAt ? ` às ${new Date(occupancyReport.site.peakAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}`
+                  : 'Entradas − saídas pelos portões'}
                 icon={<Activity size={19} />}
                 tone="mint"
                 trend="ESTIMATIVA"
@@ -463,16 +508,9 @@ function App() {
                 <div className="panel-heading"><div><div className="section-kicker">ACOMPANHAMENTO</div><h2>Ocupação do local</h2></div><span className="live-tag"><i /> AO VIVO</span></div>
                 <div className="occupancy-details">
                   <div className="occupancy-copy">
-                    <div className="occupancy-summary">
-                      <strong>{formatNumber(Math.max(visiblePeople, stats.estimatedOccupancy, globalTracking?.estimated_occupancy ?? 0))}</strong>
-                      <span>{visiblePeople > 0 ? (visiblePeople === 1 ? 'pessoa visível no local' : 'pessoas visíveis no local') : 'pessoas presentes estimadas'}</span>
-                    </div>
-                    <div className="occupancy-context">
-                      <span className="occupancy-context-line" />
-                      <span>{formatNumber(visiblePeople)} detecções visíveis nas câmeras em processamento{stats.estimatedOccupancy > 0 ? ` · ${formatNumber(stats.estimatedOccupancy)} pelo fluxo do dia` : ''}</span>
-                    </div>
+                    <OccupancyOverview report={occupancyReport} visiblePeople={visiblePeople} onChanged={() => void refreshStats()} />
                   </div>
-                  <div className="flow-chart" role="img" aria-label={`Fluxo de hoje: ${formatNumber(stats.totalEntries)} entradas e ${formatNumber(stats.totalExits)} saídas`}>
+                  <div className="flow-chart" role="img" aria-label={`Fluxo de hoje: ${formatNumber(siteEntries)} entradas e ${formatNumber(siteExits)} saídas`}>
                     <div className="flow-chart-heading"><span>FLUXO DE HOJE</span><span>Pessoas</span></div>
                     <Suspense fallback={<div className="chart-loading">Carregando gráfico…</div>}>
                       <FlowCompositionChart data={flowData} domain={flowDomain} />
@@ -487,6 +525,18 @@ function App() {
                 <div className="status-row"><span className={`status-symbol ${liveData ? 'green' : 'amber'}`}>{liveData ? <Wifi size={17} /> : <WifiOff size={17} />}</span><div><strong>Serviço de contagem</strong><small>YOLO · ByteTrack</small></div><span className={`status-value ${liveData ? '' : 'waiting'}`}><i />{liveData ? 'Operacional' : 'Sem resposta'}</span></div>
                 <div className="status-row"><span className="status-symbol cyan"><Signal size={17} /></span><div><strong>Conexão em tempo real</strong><small>WebSocket</small></div><span className={`status-value ${connected ? '' : 'waiting'}`}><i />{connected ? 'Conectado' : 'Aguardando'}</span></div>
                 <div className="status-row"><span className={`status-symbol ${liveData ? 'green' : 'amber'}`}>{liveData ? <Wifi size={17} /> : <WifiOff size={17} />}</span><div><strong>API de dados</strong><small>Gateway VIZORA</small></div><span className={`status-value ${liveData ? '' : 'waiting'}`}><i />{liveData ? 'Disponível' : 'Sem resposta'}</span></div>
+                {cameraHealth && (
+                  <div className="status-row" title={cameraHealth.problems.map((p) => `${p.name}: ${p.status === 'WARNING' ? 'reconectando' : 'sem sinal'}`).join('\n')}>
+                    <span className={`status-symbol ${cameraHealth.problems.length ? 'amber' : 'green'}`}><Camera size={17} /></span>
+                    <div>
+                      <strong>Câmeras</strong>
+                      <small>{cameraHealth.problems.length
+                        ? `Com problema: ${cameraHealth.problems.slice(0, 3).map((p) => p.name).join(', ')}${cameraHealth.problems.length > 3 ? ` +${cameraHealth.problems.length - 3}` : ''}`
+                        : 'Todas as ligadas com sinal'}{cameraHealth.disabled ? ` · ${cameraHealth.disabled} desligada(s)` : ''}</small>
+                    </div>
+                    <span className={`status-value ${cameraHealth.problems.length ? 'waiting' : ''}`}><i />{cameraHealth.active}/{cameraHealth.total} ativas</span>
+                  </div>
+                )}
                 <div className="system-note"><span className="system-note-icon"><ShieldCheck size={16} /></span><p><strong>Privacidade em primeiro lugar</strong><br />O sistema conta passagens sem identificar pessoas.</p></div>
               </article>
             </section>

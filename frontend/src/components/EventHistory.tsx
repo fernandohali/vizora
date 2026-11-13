@@ -1,123 +1,210 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
+  CalendarDays,
   Camera,
   Download,
   Filter,
   RefreshCw,
-  Search,
 } from 'lucide-react';
 
 const API_URL = import.meta.env.VITE_API_URL ?? (['localhost', '127.0.0.1'].includes(window.location.hostname) ? `http://${window.location.hostname}:4000` : '');
+const PAGE_SIZE = 50;
 
-type Event = {
-  id: string | number;
-  cameraId?: string;
+type Passage = {
+  id: number;
+  cameraId: string;
   eventType: 'ENTRY' | 'EXIT';
   timestamp: string;
-  camera?: { name?: string; location?: string };
-  snapshotPath?: string;
-  confidence?: number;
-  globalId?: string;
+  confidence?: number | null;
+  source?: 'AI' | 'MANUAL';
   validated?: boolean;
+  camera?: { name?: string; location?: string };
+};
+
+type HourRow = { hour: string; entries: number; exits: number };
+type DayRow = { date: string; entries: number; exits: number; busiestHour: string | null; busiestHourPassages: number };
+type CameraRow = {
+  id: string; name: string; location: string; enabled: boolean; status: string;
+  role: 'site' | 'area' | 'none'; area: string | null; entries: number; exits: number; downtimeMs: number; downtimeCount: number;
+};
+type DowntimeRow = { cameraId: string; cameraName: string; from: string; to: string; ongoing: boolean; status: string; error: string | null; durationMs: number };
+type Report = {
+  range: { from: string; to: string; timezone: string };
+  scope: { kind: 'site' | 'all' | 'camera'; label: string; note: string | null };
+  totals: { entries: number; exits: number };
+  busiestHour: { hour: string; passages: number } | null;
+  hourly: HourRow[];
+  daily: DayRow[];
+  cameras: CameraRow[];
+  downtime: DowntimeRow[];
+  statusLogSince: string | null;
 };
 
 type CameraInfo = { id: string; name: string; location?: string; status?: string };
+
+const STATUS_LABEL: Record<string, string> = {
+  connecting: 'Conectando',
+  reconnecting: 'Sem sinal',
+  error: 'Erro',
+  stopped: 'Parada',
+};
+const ROLE_LABEL = { site: 'Portão do local', area: 'Área interna', none: 'Não soma' } as const;
+
+/** AAAA-MM-DD no relógio do navegador. */
+function dayKey(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+function shiftDays(key: string, days: number) {
+  const [y, m, d] = key.split('-').map(Number);
+  return dayKey(new Date(y, m - 1, d + days));
+}
+const brDate = (key: string) => `${key.slice(8, 10)}/${key.slice(5, 7)}${key.slice(0, 4) !== String(new Date().getFullYear()) ? `/${key.slice(0, 4)}` : ''}`;
 
 function formatTime(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
-
 function formatDate(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
+function formatDateTime(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+function duration(ms: number) {
+  const min = Math.round(ms / 60000);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  return `${h}h${String(min % 60).padStart(2, '0')}`;
+}
+const n = (v: number) => v.toLocaleString('pt-BR');
+
+function query(params: Record<string, string | number | undefined>) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') q.set(k, String(v));
+  return q.toString();
+}
+
+/** Barras de entradas e saídas por hora (até 2 dias) ou por dia. */
+function FlowBars({ report }: { report: Report }) {
+  const byHour = report.daily.length <= 2;
+  const buckets = byHour
+    ? report.hourly.map((h) => ({ key: h.hour, label: `${h.hour.slice(11, 13)}h`, sub: report.daily.length > 1 ? brDate(h.hour.slice(0, 10)) : '', entries: h.entries, exits: h.exits }))
+    : report.daily.map((d) => ({ key: d.date, label: brDate(d.date), sub: '', entries: d.entries, exits: d.exits }));
+  const max = Math.max(1, ...buckets.map((b) => Math.max(b.entries, b.exits)));
+  const every = buckets.length > 31 ? Math.ceil(buckets.length / 24) : byHour ? 3 : 1;
+  return (
+    <div className="rep-chart" role="img" aria-label={`Entradas e saídas por ${byHour ? 'hora' : 'dia'}`}>
+      <div className="rep-chart-bars">
+        {buckets.map((b, i) => (
+          <div key={b.key} className="rep-bucket" title={`${b.sub ? `${b.sub} ` : ''}${b.label}: ${b.entries} entradas, ${b.exits} saídas`}>
+            <div className="rep-bars">
+              <span className="in" style={{ height: `${(b.entries / max) * 100}%` }} />
+              <span className="out" style={{ height: `${(b.exits / max) * 100}%` }} />
+            </div>
+            <small>{i % every === 0 ? b.label : ''}</small>
+          </div>
+        ))}
+      </div>
+      <div className="rep-legend"><i className="in" /> Entradas <i className="out" /> Saídas <span>Máximo: {n(max)} por {byHour ? 'hora' : 'dia'}</span></div>
+    </div>
+  );
+}
 
 export function EventHistory({ cameras }: { cameras: CameraInfo[] }) {
-  const [events, setEvents] = useState<Event[]>([]);
-  const [connected, setConnected] = useState(false);
-  const [, setLoading] = useState(false);
+  const today = dayKey(new Date());
+  const [from, setFrom] = useState(today);
+  const [to, setTo] = useState(today);
+  const [scope, setScope] = useState('site');
   const [filterType, setFilterType] = useState<'ALL' | 'ENTRY' | 'EXIT'>('ALL');
-  const [filterCamera, setFilterCamera] = useState<string>('ALL');
-  const [search, setSearch] = useState('');
-  const [page, setPage] = useState(1);
-  const PAGE_SIZE = 50;
+  const [report, setReport] = useState<Report | null>(null);
+  const [passages, setPassages] = useState<Passage[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [connected, setConnected] = useState(false);
+  const live = useRef({ from, to, scope, filterType });
 
-  const fetchEvents = useCallback(async () => {
+  const range = useMemo(() => (from <= to ? { from, to } : { from: to, to: from }), [from, to]);
+  // A listagem segue a mesma câmera do resumo; "portões do local" lista todas as câmeras.
+  const listScope = scope === 'site' ? 'all' : scope;
+
+  const loadReport = useCallback(async () => {
+    const res = await fetch(`${API_URL}/api/reports/summary?${query({ ...range, scope })}`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.error || `Erro ${res.status}`);
+    setReport(data as Report);
+  }, [range, scope]);
+
+  const loadPassages = useCallback(async (offset: number) => {
+    const res = await fetch(`${API_URL}/api/reports/passages?${query({
+      ...range, scope: listScope, type: filterType === 'ALL' ? undefined : filterType, offset, limit: PAGE_SIZE,
+    })}`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.error || `Erro ${res.status}`);
+    setTotal(data.total);
+    setPassages((prev) => (offset === 0 ? data.rows : [...prev, ...data.rows.filter((r: Passage) => !prev.some((p) => p.id === r.id))]));
+  }, [range, listScope, filterType]);
+
+  const refresh = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      const res = await fetch(`${API_URL}/api/events?limit=${PAGE_SIZE * page}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data)) {
-          if (page === 1) setEvents(data);
-          else setEvents((prev) => [...prev, ...data]);
-        }
-      }
-    } catch {
-      // silencioso
+      await Promise.all([loadReport(), loadPassages(0)]);
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [page]);
+  }, [loadReport, loadPassages]);
 
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  // Passagens novas em tempo real, só quando o período inclui hoje.
+  const loadReportRef = useRef(loadReport);
   useEffect(() => {
-    void fetchEvents();
-    const socket = io(API_URL, { reconnectionAttempts: 5, timeout: 3000 });
+    live.current = { from: range.from, to: range.to, scope: listScope, filterType };
+    loadReportRef.current = loadReport;
+  }, [range, listScope, filterType, loadReport]);
+  const reportTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const socket = io(API_URL, { reconnectionAttempts: Infinity, reconnectionDelayMax: 10000, timeout: 5000 });
     socket.on('connect', () => setConnected(true));
     socket.on('disconnect', () => setConnected(false));
-    socket.on('ACCESS_EVENT', (event: Event) => {
-      setEvents((prev) => [event, ...prev.filter((item) => item.id !== event.id)]);
+    socket.on('ACCESS_EVENT', (event: Passage) => {
+      const f = live.current;
+      const key = dayKey(new Date(event.timestamp));
+      if (key < f.from || key > f.to) return;
+      if (f.scope !== 'all' && event.cameraId !== f.scope) return;
+      if (f.filterType !== 'ALL' && event.eventType !== f.filterType) return;
+      setPassages((prev) => (prev.some((p) => p.id === event.id) ? prev : [event, ...prev]));
+      setTotal((t) => t + 1);
+      if (reportTimer.current) clearTimeout(reportTimer.current);
+      reportTimer.current = setTimeout(() => { void loadReportRef.current().catch(() => undefined); }, 1500);
     });
-    return () => { socket.disconnect(); };
-  }, [fetchEvents]);
+    return () => {
+      socket.disconnect();
+      if (reportTimer.current) clearTimeout(reportTimer.current);
+    };
+  }, []);
 
-  const filtered = useMemo(() => {
-    return events.filter((e) => {
-      if (filterType !== 'ALL' && e.eventType !== filterType) return false;
-      if (filterCamera !== 'ALL' && e.cameraId !== filterCamera) return false;
-      if (search) {
-        const term = search.toLowerCase();
-        const camName = e.camera?.name?.toLowerCase() ?? '';
-        const camLoc = e.camera?.location?.toLowerCase() ?? '';
-        return camName.includes(term) || camLoc.includes(term) || String(e.id).includes(term);
-      }
-      return true;
-    });
-  }, [events, filterType, filterCamera, search]);
+  const preset = (days: number | 'yesterday') => {
+    if (days === 'yesterday') { const y = shiftDays(today, -1); setFrom(y); setTo(y); return; }
+    setFrom(shiftDays(today, -(days - 1))); setTo(today);
+  };
+  const activePreset = range.to === today
+    ? (range.from === today ? 1 : range.from === shiftDays(today, -6) ? 7 : range.from === shiftDays(today, -29) ? 30 : null)
+    : (range.from === range.to && range.from === shiftDays(today, -1) ? 'yesterday' : null);
 
-  const paginated = useMemo(() => filtered.slice(0, page * PAGE_SIZE), [filtered, page]);
-  const hasMore = paginated.length < filtered.length;
-
-  const counts = useMemo(() => {
-    const entries = events.filter((e) => e.eventType === 'ENTRY').length;
-    const exits = events.filter((e) => e.eventType === 'EXIT').length;
-    return { total: events.length, entries, exits };
-  }, [events]);
-
-  const exportCsv = useCallback(() => {
-    const quote = (value: string) => `"${value.replace(/"/g, '""')}"`;
-    const rows = [
-      ['Direção', 'Câmera', 'Localização', 'Horário', 'Confiança'],
-      ...paginated.map((event) => [
-        event.eventType === 'ENTRY' ? 'Entrada' : 'Saída',
-        event.camera?.name || event.cameraId || 'Câmera',
-        event.camera?.location || '',
-        formatTime(event.timestamp),
-        event.confidence != null ? `${(event.confidence * 100).toFixed(1)}%` : '',
-      ]),
-    ];
-    const content = `\uFEFF${rows.map((row) => row.map(quote).join(';')).join('\r\n')}`;
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `ueflux-historico-${new Date().toISOString().slice(0, 10)}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-  }, [paginated]);
+  const exportUrl = `${API_URL}/api/reports/export.xlsx?${query({ ...range, scope })}`;
+  const camerasDown = report ? new Set(report.downtime.map((d) => d.cameraId)).size : 0;
+  const ongoing = report ? report.downtime.filter((d) => d.ongoing) : [];
+  const periodLabel = range.from === range.to ? formatDate(`${range.from}T12:00:00`) : `${formatDate(`${range.from}T12:00:00`)} a ${formatDate(`${range.to}T12:00:00`)}`;
 
   return (
     <section className="page event-history-page" id="eventos" aria-label="Histórico de acessos">
@@ -125,72 +212,38 @@ export function EventHistory({ cameras }: { cameras: CameraInfo[] }) {
         <div>
           <div className="eyebrow"><span className="eyebrow-dot" /> HISTÓRICO</div>
           <h1>Histórico de acessos</h1>
-          <p>Consulte todas as entradas e saídas registradas pelo sistema de contagem.</p>
+          <p>Entradas e saídas gravadas no banco, por hora, por dia e por câmera.</p>
         </div>
         <div className="heading-actions">
-          <button className="button-primary" onClick={exportCsv} disabled={paginated.length === 0}>
-            <Download size={14} /> Exportar CSV
+          <a className="button-primary rep-export" href={exportUrl} download>
+            <Download size={14} /> Exportar Excel
+          </a>
+          <button className="icon-button" onClick={() => void refresh()} aria-label="Atualizar" disabled={loading}>
+            <RefreshCw size={16} className={loading ? 'spin' : ''} />
           </button>
-          <button className="icon-button" onClick={() => { void fetchEvents(); setPage(1); }} aria-label="Atualizar lista">
-            <RefreshCw size={16} />
-          </button>
-        </div>
-      </div>
-
-      <div className="history-summary">
-        <div className="summary-card">
-          <div className="summary-value">{counts.total}</div>
-          <div className="summary-label">Total de eventos</div>
-        </div>
-        <div className="summary-card entry">
-          <div className="summary-value">{counts.entries}</div>
-          <div className="summary-label">Entradas</div>
-        </div>
-        <div className="summary-card exit">
-          <div className="summary-value">{counts.exits}</div>
-          <div className="summary-label">Saídas</div>
-        </div>
-        <div className="summary-card balance">
-          <div className="summary-value">{Math.max(0, counts.entries - counts.exits)}</div>
-          <div className="summary-label">Saldo atual</div>
         </div>
       </div>
 
       <div className="history-filters">
+        <div className="filter-group rep-presets">
+          <CalendarDays size={14} />
+          <button type="button" className={activePreset === 1 ? 'active' : ''} onClick={() => preset(1)}>Hoje</button>
+          <button type="button" className={activePreset === 'yesterday' ? 'active' : ''} onClick={() => preset('yesterday')}>Ontem</button>
+          <button type="button" className={activePreset === 7 ? 'active' : ''} onClick={() => preset(7)}>7 dias</button>
+          <button type="button" className={activePreset === 30 ? 'active' : ''} onClick={() => preset(30)}>30 dias</button>
+        </div>
         <div className="filter-group">
-          <Filter size={14} />
-          <select
-            value={filterType}
-            onChange={(e) => { setFilterType(e.target.value as 'ALL' | 'ENTRY' | 'EXIT'); setPage(1); }}
-            className="filter-select"
-          >
-            <option value="ALL">Todos os tipos</option>
-            <option value="ENTRY">Somente entradas</option>
-            <option value="EXIT">Somente saídas</option>
-          </select>
+          <input type="date" className="filter-input rep-date" value={from} max={today} onChange={(e) => e.target.value && setFrom(e.target.value)} aria-label="Data inicial" />
+          <span className="rep-to">até</span>
+          <input type="date" className="filter-input rep-date" value={to} max={today} onChange={(e) => e.target.value && setTo(e.target.value)} aria-label="Data final" />
         </div>
         <div className="filter-group">
           <Camera size={14} />
-          <select
-            value={filterCamera}
-            onChange={(e) => { setFilterCamera(e.target.value); setPage(1); }}
-            className="filter-select"
-          >
-            <option value="ALL">Todas as câmeras</option>
-            {cameras.map((cam) => (
-              <option key={cam.id} value={cam.id}>{cam.name}</option>
-            ))}
+          <select value={scope} onChange={(e) => setScope(e.target.value)} className="filter-select" aria-label="Câmeras">
+            <option value="site">Portões do local</option>
+            <option value="all">Todas as câmeras</option>
+            {cameras.map((cam) => <option key={cam.id} value={cam.id}>{cam.name}</option>)}
           </select>
-        </div>
-        <div className="filter-group search">
-          <Search size={14} />
-          <input
-            type="text"
-            placeholder="Buscar câmera, local ou ID…"
-            value={search}
-            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-            className="filter-input"
-          />
         </div>
         <span className="filter-chip connected">
           <span className={`chip-dot ${connected ? 'online' : 'offline'}`} />
@@ -198,6 +251,94 @@ export function EventHistory({ cameras }: { cameras: CameraInfo[] }) {
         </span>
       </div>
 
+      {error && <div className="rep-error"><AlertTriangle size={14} /> Não foi possível carregar o relatório: {error}</div>}
+
+      <div className="history-summary">
+        <div className="summary-card entry">
+          <div className="summary-value">{report ? n(report.totals.entries) : '—'}</div>
+          <div className="summary-label">Entradas</div>
+        </div>
+        <div className="summary-card exit">
+          <div className="summary-value">{report ? n(report.totals.exits) : '—'}</div>
+          <div className="summary-label">Saídas</div>
+        </div>
+        <div className="summary-card balance">
+          <div className="summary-value">
+            {report?.busiestHour ? `${report.busiestHour.hour.slice(11, 13)}h` : '—'}
+          </div>
+          <div className="summary-label">
+            Hora de maior movimento{report?.busiestHour ? ` · ${n(report.busiestHour.passages)} passagens${report.daily.length > 1 ? ` em ${brDate(report.busiestHour.hour.slice(0, 10))}` : ''}` : ''}
+          </div>
+        </div>
+        <div className={`summary-card ${camerasDown ? 'rep-warn' : ''}`}>
+          <div className="summary-value">{report ? n(camerasDown) : '—'}</div>
+          <div className="summary-label">Câmeras com queda no período{ongoing.length ? ` · ${ongoing.length} fora agora` : ''}</div>
+        </div>
+      </div>
+
+      {report && (
+        <>
+          <p className="rep-scope">
+            {periodLabel} · {report.scope.label}
+            {report.scope.note ? <> · <em>{report.scope.note}</em></> : null}
+          </p>
+          <FlowBars report={report} />
+
+          <div className="rep-grid">
+            <div className="rep-panel">
+              <h2>Por câmera</h2>
+              <div className="history-table-wrap rep-small">
+                <table className="history-table">
+                  <thead><tr><th>Câmera</th><th>Ocupação</th><th className="numeric">Entradas</th><th className="numeric">Saídas</th><th className="numeric">Sem contar</th></tr></thead>
+                  <tbody>
+                    {report.cameras.map((c) => (
+                      <tr key={c.id}>
+                        <td><div className="cam-name">{c.name}</div>{!c.enabled && <small className="rep-muted">desligada</small>}</td>
+                        <td className="cam-loc">{c.role === 'area' && c.area ? c.area : ROLE_LABEL[c.role]}</td>
+                        <td className="numeric">{n(c.entries)}</td>
+                        <td className="numeric">{n(c.exits)}</td>
+                        <td className={`numeric ${c.downtimeMs ? 'rep-down' : 'rep-muted'}`}>{c.downtimeMs ? duration(c.downtimeMs) : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="rep-panel">
+              <h2>Quedas de câmera</h2>
+              {report.downtime.length === 0 ? (
+                <p className="rep-muted rep-empty">Nenhuma câmera ficou mais de 1 minuto sem contar neste período.</p>
+              ) : (
+                <ul className="rep-downtime">
+                  {[...report.downtime].reverse().slice(0, 30).map((d) => (
+                    <li key={`${d.cameraId}-${d.from}`} className={d.ongoing ? 'ongoing' : ''}>
+                      <strong>{d.cameraName}</strong>
+                      <span>{formatDateTime(d.from)} → {d.ongoing ? 'agora' : formatDateTime(d.to)} · {duration(d.durationMs)}</span>
+                      <small>{STATUS_LABEL[d.status] ?? d.status}{d.error ? `: ${d.error}` : ''}</small>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {report.downtime.length > 30 && <p className="rep-muted">Mostrando as 30 mais recentes; a planilha tem todas.</p>}
+              {report.statusLogSince && (
+                <p className="rep-muted">Quedas registradas desde {formatDate(report.statusLogSince)}, enquanto o serviço de IA estava no ar.</p>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      <div className="rep-list-head">
+        <h2>Passagens <span className="rep-muted">({n(total)}{scope === 'site' ? ', todas as câmeras' : ''})</span></h2>
+        <div className="filter-group">
+          <Filter size={14} />
+          <select value={filterType} onChange={(e) => setFilterType(e.target.value as 'ALL' | 'ENTRY' | 'EXIT')} className="filter-select" aria-label="Direção">
+            <option value="ALL">Entradas e saídas</option>
+            <option value="ENTRY">Somente entradas</option>
+            <option value="EXIT">Somente saídas</option>
+          </select>
+        </div>
+      </div>
       <div className="history-table-wrap">
         <table className="history-table">
           <thead>
@@ -211,32 +352,23 @@ export function EventHistory({ cameras }: { cameras: CameraInfo[] }) {
             </tr>
           </thead>
           <tbody>
-            {paginated.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="empty">
-                  Nenhum evento encontrado.
-                </td>
-              </tr>
+            {passages.length === 0 ? (
+              <tr><td colSpan={6} className="empty">{loading ? 'Carregando…' : 'Nenhuma passagem neste período.'}</td></tr>
             ) : (
-              paginated.map((event) => (
+              passages.map((event) => (
                 <tr key={event.id} className={event.eventType === 'ENTRY' ? 'entry-row' : 'exit-row'}>
                   <td className="direction-cell">
                     <span className={`direction-badge ${event.eventType === 'ENTRY' ? 'entry' : 'exit'}`}>
                       {event.eventType === 'ENTRY' ? <ArrowDownLeft size={12} /> : <ArrowUpRight size={12} />}
                       {event.eventType === 'ENTRY' ? 'Entrada' : 'Saída'}
                     </span>
-                    {!event.validated && <small> · legado, não validado</small>}
+                    {event.source === 'MANUAL' && <small> · manual</small>}
                   </td>
-                  <td>
-                    <div className="cam-name">{event.camera?.name || event.cameraId || 'Câmera'}</div>
-                    {event.globalId && <small>{event.globalId}</small>}
-                  </td>
+                  <td><div className="cam-name">{event.camera?.name || event.cameraId}</div></td>
                   <td className="cam-loc">{event.camera?.location || '—'}</td>
                   <td className="time-cell">{formatTime(event.timestamp)}</td>
                   <td className="date-cell">{formatDate(event.timestamp)}</td>
-                  <td className="numeric conf-cell">
-                    {event.confidence != null ? `${(event.confidence * 100).toFixed(1)}%` : '—'}
-                  </td>
+                  <td className="numeric conf-cell">{event.confidence != null ? `${(event.confidence * 100).toFixed(1)}%` : '—'}</td>
                 </tr>
               ))
             )}
@@ -244,16 +376,16 @@ export function EventHistory({ cameras }: { cameras: CameraInfo[] }) {
         </table>
       </div>
 
-      {hasMore && (
+      {passages.length < total && (
         <div className="load-more">
-          <button onClick={() => setPage((p) => p + 1)} className="button-primary">
-            Carregar mais eventos
+          <button onClick={() => void loadPassages(passages.length).catch((err) => setError((err as Error).message))} className="button-primary">
+            Carregar mais ({n(total - passages.length)} restantes)
           </button>
         </div>
       )}
 
       <div className="history-footnote">
-        Os dados são atualizados em tempo real sempre que a IA registra um cruzamento de linha.
+        Tudo vem do banco de dados: o período pode cobrir até 366 dias. A planilha traz resumo, totais por hora e por dia, todas as passagens e as quedas de câmera, sem fotos nem identificação de pessoas.
       </div>
     </section>
   );

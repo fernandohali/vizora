@@ -47,6 +47,14 @@ class GlobalTrackingTests(unittest.TestCase):
         self.assertFalse(self.tracker.passage(first, 'a', 'ENTRY', at=105))
         self.assertEqual(self.tracker.duplicates_avoided, 1)
 
+    def test_same_direction_after_window_counts_again(self):
+        # Pessoas parecidas podem receber o mesmo ID: duas entradas separadas por
+        # mais que a janela de duplicidade sao passagens diferentes.
+        identifier = self.tracker.observe('a', 1, self.alice, at=100)
+        self.assertTrue(self.tracker.passage(identifier, 'a', 'ENTRY', at=101))
+        self.assertFalse(self.tracker.passage(identifier, 'a', 'ENTRY', at=110))
+        self.assertTrue(self.tracker.passage(identifier, 'a', 'ENTRY', at=140))
+
     def test_simultaneous_tracks_cannot_share_identity(self):
         first = self.tracker.observe('a', 1, self.alice, at=100, position=(.4, .5))
         self.tracker.set_visible('a', {1, 2})

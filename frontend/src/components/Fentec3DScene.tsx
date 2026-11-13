@@ -51,6 +51,18 @@ export interface CameraViewTarget {
   timestamp: number;
 }
 
+export interface HeatmapCameraData {
+  cells: [number, number, number][];
+  max: number;
+  person_seconds: number;
+}
+
+export interface HeatmapPayload {
+  grid: [number, number];
+  window_min: number;
+  cameras: Record<string, HeatmapCameraData>;
+}
+
 interface Fentec3DSceneProps {
   mapMode: 'fentec-dark' | 'fentec-light' | 'render-3d' | 'heatmap' | 'flow';
   cameras: MonitoringCameraConfig[];
@@ -66,6 +78,7 @@ interface Fentec3DSceneProps {
   onSelectCamera: (camId: string) => void;
   onUpdateCameraPosition: (camId: string, x: number, y: number) => void;
   onDoubleClickFocus?: (x: number, y: number) => void;
+  heatmapData?: HeatmapPayload | null;
 }
 
 const PLAN_W = 3179;
@@ -82,6 +95,50 @@ function toWorldX(planX: number): number {
 
 function toWorldZ(planY: number): number {
   return planY - PLAN_H / 2;
+}
+
+// Projeta um ponto da imagem (u, v normalizados; v=1 é o rodapé, perto da câmera)
+// no chão da planta, dentro do mesmo setor de visão desenhado para a câmera
+// (yaw ± fov/2, alcance range × fator de inclinação), com perspectiva pela
+// altura e inclinação. Aproximação: não substitui calibração por pontos.
+function projectImagePointToPlan(cam: MonitoringCameraConfig, u: number, v: number): { x: number; y: number } {
+  const yawRad = (cam.yaw * Math.PI) / 180;
+  const pitchRad = (cam.pitch * Math.PI) / 180;
+  const fovRad = (cam.fov * Math.PI) / 180;
+  const pitchFactor = Math.max(0.45, Math.cos(Math.abs(pitchRad) * 0.85));
+  const effectiveRange = cam.range * pitchFactor;
+  const vFov = 2 * Math.atan(Math.tan(fovRad / 2) * (9 / 16));
+  const minDepression = (10 * Math.PI) / 180;
+  const height = Math.max(1, cam.height || 4);
+  const groundDistance = (row: number) => {
+    const elevation = Math.min(pitchRad + Math.atan((0.5 - row) * 2 * Math.tan(vFov / 2)), -minDepression);
+    return height / Math.tan(-elevation);
+  };
+  const far = groundDistance(0);
+  const dist = Math.min(1, groundDistance(v) / far) * effectiveRange;
+  const ang = yawRad + (u - 0.5) * fovRad;
+  return { x: cam.x + Math.cos(ang) * dist, y: cam.y + Math.sin(ang) * dist };
+}
+
+// Paleta das zonas de calor (0 = frio/transparente, 1 = mais movimentado).
+const HEAT_STOPS: Array<[number, [number, number, number]]> = [
+  [0.0, [34, 200, 245]],
+  [0.35, [52, 211, 153]],
+  [0.6, [250, 204, 21]],
+  [0.8, [249, 115, 22]],
+  [1.0, [239, 68, 68]],
+];
+
+function heatColor(t: number): [number, number, number] {
+  for (let i = 1; i < HEAT_STOPS.length; i++) {
+    const [t1, c1] = HEAT_STOPS[i];
+    const [t0, c0] = HEAT_STOPS[i - 1];
+    if (t <= t1) {
+      const k = (t - t0) / (t1 - t0);
+      return [0, 1, 2].map((j) => Math.round(c0[j] + (c1[j] - c0[j]) * k)) as [number, number, number];
+    }
+  }
+  return HEAT_STOPS[HEAT_STOPS.length - 1][1];
 }
 
 function toPlanX(worldX: number): number {
@@ -179,6 +236,7 @@ export const Fentec3DScene: React.FC<Fentec3DSceneProps> = ({
   onSelectCamera,
   onUpdateCameraPosition,
   onDoubleClickFocus,
+  heatmapData,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -997,42 +1055,81 @@ export const Fentec3DScene: React.FC<Fentec3DSceneProps> = ({
     });
   }, [cameras, selectedCameraId, showCoverageCones, showCoverageOverlap]);
 
-  // Atualizar Mapa de Calor Espacial 3D baseado nos Dados Reais das Câmeras Ativas
+  // Zonas de calor reais: permanência (pessoa-segundos) acumulada pela IA em cada
+  // câmera, projetada no setor de visão da câmera e pintada como textura no chão.
   useEffect(() => {
     const heatGroup = heatmapGroupRef.current;
     if (!heatGroup) return;
 
-    while (heatGroup.children.length > 0) {
-      heatGroup.remove(heatGroup.children[0]);
-    }
-
-    if (mapMode !== 'heatmap') return;
-
-    cameras.forEach((cam) => {
-      const tel = cam.physicalCamId ? cameraTelemetry[cam.physicalCamId] : undefined;
-      const realPeople = tel?.running ? tel.people : 0;
-      const yawRad = (cam.yaw * Math.PI) / 180;
-      const centerDist = cam.range * 0.52;
-      const hx = toWorldX(cam.x) + Math.cos(yawRad) * centerDist;
-      const hz = toWorldZ(cam.y) + Math.sin(yawRad) * centerDist;
-
-      const heatColor =
-        realPeople >= 12 ? 0xef4444 : realPeople >= 4 ? 0xf59e0b : tel?.running ? 0x10b981 : 0x38bdf8;
-      const radius = Math.max(95, Math.min(260, cam.range * 0.45));
-
-      const discGeo = new THREE.CircleGeometry(radius, 32);
-      discGeo.rotateX(-Math.PI / 2);
-      const discMat = new THREE.MeshBasicMaterial({
-        color: heatColor,
-        transparent: true,
-        opacity: realPeople > 0 ? 0.45 : 0.22,
-        depthWrite: false,
-      });
-      const disc = new THREE.Mesh(discGeo, discMat);
-      disc.position.set(hx, 6.5, hz);
-      heatGroup.add(disc);
+    heatGroup.children.forEach((child) => {
+      const mesh = child as THREE.Mesh;
+      mesh.geometry?.dispose();
+      const mat = mesh.material as THREE.MeshBasicMaterial | undefined;
+      mat?.map?.dispose();
+      mat?.dispose();
     });
-  }, [mapMode, cameras, cameraTelemetry]);
+    heatGroup.clear();
+
+    if (mapMode !== 'heatmap' || !heatmapData) return;
+    const [gridW, gridH] = heatmapData.grid;
+    const linked = cameras.filter((cam) => cam.physicalCamId && heatmapData.cameras[cam.physicalCamId]);
+    const globalMax = Math.max(0, ...linked.map((cam) => heatmapData.cameras[cam.physicalCamId].max));
+    if (!linked.length || globalMax <= 0) return;
+
+    const texW = 1024;
+    const scale = texW / PLAN_W;
+    const texH = Math.round(ACTIVE_H * scale);
+    const canvas = document.createElement('canvas');
+    canvas.width = texW;
+    canvas.height = texH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // 1) Intensidade acumulada (só alfa).
+    linked.forEach((cam) => {
+      const data = heatmapData.cameras[cam.physicalCamId];
+      data.cells.forEach(([cx, cy, value]) => {
+        const p = projectImagePointToPlan(cam, (cx + 0.5) / gridW, (cy + 0.5) / gridH);
+        const px = p.x * scale;
+        const py = (p.y - ACTIVE_Y_MIN) * scale;
+        const intensity = Math.sqrt(value / globalMax);
+        const radius = 7 + 9 * (1 - (cy + 0.5) / gridH);
+        const g = ctx.createRadialGradient(px, py, 0, px, py, radius);
+        g.addColorStop(0, `rgba(0,0,0,${(0.55 * intensity).toFixed(3)})`);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(px - radius, py - radius, radius * 2, radius * 2);
+      });
+    });
+
+    // 2) Colorir pela paleta.
+    const img = ctx.getImageData(0, 0, texW, texH);
+    const px = img.data;
+    for (let i = 0; i < px.length; i += 4) {
+      const a = px[i + 3] / 255;
+      if (a <= 0.01) {
+        px[i + 3] = 0;
+        continue;
+      }
+      const [r, g, b] = heatColor(Math.min(1, a));
+      px[i] = r;
+      px[i + 1] = g;
+      px[i + 2] = b;
+      px[i + 3] = Math.round(Math.min(1, 0.25 + a) * 215);
+    }
+    ctx.putImageData(img, 0, 0);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const plane = new THREE.Mesh(
+      new THREE.PlaneGeometry(PLAN_W, ACTIVE_H),
+      new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false })
+    );
+    plane.rotation.x = -Math.PI / 2;
+    plane.position.set(0, 6.5, toWorldZ(ACTIVE_CENTER_Y));
+    plane.renderOrder = 2;
+    heatGroup.add(plane);
+  }, [mapMode, cameras, heatmapData]);
 
   // Atualizar Pessoas Rastreadas em 3D
   useEffect(() => {

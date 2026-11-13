@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { prisma } from '../services/prisma.js';
 import { computeCoverage, computeTotals, getActiveEvent } from '../services/monitoring.js';
 import { DEFAULT_TIMEZONE, startOfLocalDay } from '../services/timezone.js';
+import { computeOccupancy } from '../services/occupancy.js';
 
 export const statsRouter = Router();
 
@@ -20,9 +21,10 @@ statsRouter.get('/realtime', async (req, res) => {
     if (event) {
       const totals = await computeTotals(event);
       const dayStart = startOfLocalDay(new Date(), event.timezone);
-      const [entriesToday, exitsToday] = await Promise.all([
+      const [entriesToday, exitsToday, areaOccupancy] = await Promise.all([
         prisma.accessEvent.count({ where: { eventId: event.id, eventType: 'ENTRY', timestamp: { gte: dayStart } } }),
         prisma.accessEvent.count({ where: { eventId: event.id, eventType: 'EXIT', timestamp: { gte: dayStart } } }),
+        computeOccupancy(event.status === 'ACTIVE' ? event : null, dayStart),
       ]);
       return res.json({
         scope: 'event',
@@ -46,16 +48,19 @@ statsRouter.get('/realtime', async (req, res) => {
           formula: 'ocupação inicial + entradas - saídas + ajustes',
         },
         coverage,
+        // Ocupação por área (portões do local, salas), refeita do banco a cada consulta.
+        areaOccupancy,
         lastUpdated: new Date().toISOString(),
       });
     }
 
     const timezone = DEFAULT_TIMEZONE;
     const dayStart = startOfLocalDay(new Date(), timezone);
-    const [entries, exits, uniqueGroups] = await Promise.all([
+    const [entries, exits, uniqueGroups, areaOccupancy] = await Promise.all([
       prisma.accessEvent.count({ where: { eventType: 'ENTRY', timestamp: { gte: dayStart } } }),
       prisma.accessEvent.count({ where: { eventType: 'EXIT', timestamp: { gte: dayStart } } }),
       prisma.accessEvent.groupBy({ by: ['globalId'], where: { timestamp: { gte: dayStart }, globalId: { not: null } } }),
+      computeOccupancy(null, dayStart),
     ]);
     const estimate = Math.max(0, entries - exits);
     return res.json({
@@ -78,6 +83,7 @@ statsRouter.get('/realtime', async (req, res) => {
         formula: 'entradas - saídas do dia (sem evento em andamento, sem ocupação inicial)',
       },
       coverage,
+      areaOccupancy,
       lastUpdated: new Date().toISOString(),
     });
   } catch (error: any) {

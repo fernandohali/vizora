@@ -281,7 +281,7 @@ class CameraDiscovery(threading.Thread):
             if not online:
                 self._failing_since.pop(cam_id, None)
                 continue
-            if state == "processing":
+            if state in ("processing", "disabled"):  # disabled = desligada pelo operador
                 self._failing_since.pop(cam_id, None)
                 continue
             source = self.current_source(cam_id)
