@@ -24,6 +24,7 @@ import supervision as sv
 from app.vision.portal_counter import (DirectionalGate, DEFAULT_ENTRY, DEFAULT_CONFIRM,
                                        within_quad, signed_distance, midpoint, segment_position)
 from app.vision.global_tracking import AppearanceEncoder
+from app.vision.face_worker import FaceTask
 from app.vision.batch_inference import batch_inference_enabled, get_shared_engine
 from app.vision.presence import PresenceMonitor, presence_enabled_for
 from app.vision.passage_rules import LineConfig, PassageEvaluator
@@ -159,8 +160,10 @@ class PortalWorker:
     def __init__(self, camera_id, source, backend_url, model="yolo11n-seg.pt",
                  confidence=0.25, roi=None, entry_y=0.78, confirm_y=0.71,
                  entry_line=None, confirmation_line=None, global_tracker=None,
-                 counting=True, overlay=True, analysis=True, line_config=None, outbox=None):
+                 counting=True, overlay=True, analysis=True, line_config=None, outbox=None,
+                 face_processor=None):
         self.camera_id = camera_id
+        self.face_processor = face_processor
         # analysis: roda detecção + rastreamento (desligado = só transmite o vídeo).
         # counting: linha de contagem ativa (desligada = rastreia, mas não gera passagens).
         # overlay: desenha caixas, IDs e placar no vídeo.
@@ -390,6 +393,52 @@ class PortalWorker:
             return src
         raise ValueError("Fonte inválida: use YouTube, RTSP, HTTP(S) ou arquivo file://")
 
+    def _offer_face_crop(self, raw_img, box, all_boxes, tracker_id, track_key, prefer_save=True):
+        """Envia apenas o recorte superior para o worker facial assíncrono (não bloqueia GPU/YOLO)."""
+        if self.face_processor is None or raw_img is None or raw_img.size == 0:
+            return
+        h_img, w_img = raw_img.shape[:2]
+        x1, y1, x2, y2 = [float(v) for v in box]
+        bw = x2 - x1
+        bh = y2 - y1
+        if bw < 28 or bh < 45:
+            return
+        pad_x = max(12, int(bw * 0.18))
+        pad_top = max(12, int(bh * 0.12))
+        rx1 = max(0, int(x1 - pad_x))
+        ry1 = max(0, int(y1 - pad_top))
+        rx2 = min(w_img, int(x2 + pad_x))
+        ry2 = min(h_img, int(y1 + max(48, bh * 0.62)))
+        if rx2 - rx1 < 24 or ry2 - ry1 < 24:
+            return
+        crop = raw_img[ry1:ry2, rx1:rx2].copy()
+        other_local = []
+        for ob in all_boxes:
+            if ob is box:
+                continue
+            ox1, oy1, ox2, oy2 = [float(v) for v in ob]
+            if ox2 <= rx1 or ox1 >= rx2 or oy2 <= ry1 or oy1 >= ry2:
+                continue
+            if abs(ox1 - x1) < 2 and abs(oy1 - y1) < 2 and abs(ox2 - x2) < 2:
+                continue
+            other_local.append((ox1 - rx1, oy1 - ry1, ox2 - rx1, oy2 - ry1))
+        gid = self.global_ids.get(tracker_id)
+        person = self.global_tracker.people.get(gid) if (gid and self.global_tracker) else None
+        self.face_processor.offer(
+            FaceTask(
+                track_key=track_key,
+                camera_id=self.camera_id,
+                tracker_id=int(tracker_id),
+                person_crop_bgr=crop,
+                crop_origin=(rx1, ry1),
+                other_person_boxes_local=other_local,
+                captured_at=time.time(),
+                entered=bool(person.get('entered')) if person else False,
+                passages_count=int(person.get('visits', 0)) if person else 0,
+                prefer_save_snapshot=prefer_save,
+            )
+        )
+
     def _save_face_snapshot(self, raw_img, box, tracker_id, global_id=None, mask=None):
         """
         Salva a foto SOMENTE se o detector neural YuNet confirmar que há um rosto humano real
@@ -439,7 +488,7 @@ class PortalWorker:
             return None, None, False
 
     def _publish_event(self, tracker_id, event_type, global_id=None, snapshot_path=None,
-                       timestamp=None, line_id=None):
+                       timestamp=None, line_id=None, confidence=None):
         snap = (snapshot_path or
                 self.person_snapshots.get(tracker_id) or
                 (self.person_snapshots.get(global_id) if global_id else None))
@@ -447,12 +496,14 @@ class PortalWorker:
             # Grava em disco antes de enviar; a entrega e os reenvios ficam com a fila.
             return self.outbox.enqueue_passage(
                 camera_id=self.camera_id, event_type=event_type, tracker_id=tracker_id,
-                global_id=global_id, counting_line_id=line_id, confidence=self.confidence,
+                global_id=global_id, counting_line_id=line_id, confidence=confidence,
                 snapshot_path=snap, timestamp=timestamp,
             )
         payload = {"cameraId": self.camera_id, "trackerId": int(tracker_id),
-                   "eventType": event_type, "confidence": self.confidence,
+                   "eventType": event_type,
                    "timestamp": timestamp or datetime.now(timezone.utc).isoformat()}
+        if confidence is not None:
+            payload["confidence"] = confidence
         if global_id:
             payload['globalId'] = global_id
         if line_id:
@@ -678,9 +729,10 @@ class PortalWorker:
                         # 1. Continuidade espacial (45s): se o ByteTrack recriar o tracker_id para a mesma pessoa na sala
                         if tracker_id not in self.global_ids:
                             best_match_gid = None
-                            best_dist = 0.42
+                            best_dist = 0.22
                             for prev_tid, prev_data in list(self.recent_tracks.items()):
-                                if now_mono - prev_data['time'] > 45.0:
+                                age = now_mono - prev_data['time']
+                                if age > 12.0:
                                     self.recent_tracks.pop(prev_tid, None)
                                     continue
                                 if prev_tid == tracker_id:
@@ -699,29 +751,56 @@ class PortalWorker:
                                 if self.global_tracker is not None:
                                     with self.global_tracker.lock:
                                         self.global_tracker.local[(self.camera_id, tracker_id)] = best_match_gid
+                                if self.face_processor is not None:
+                                    self.face_processor.merge_or_alias_track(
+                                        f"cam:{self.camera_id}:trk:{tracker_id}",
+                                        best_match_gid,
+                                    )
 
-                        # 2. Tenta detectar rosto humano real (YuNet + SFace)
+                        # 2. Tenta detectar/validar rosto de forma assíncrona e não-bloqueante
                         snap_url = None
                         face_vec = self.track_face_vectors.get(tracker_id)
                         has_face = tracker_id in self.person_snapshots or (
                             self.global_ids.get(tracker_id) in self.person_snapshots
                         )
+                        track_key = self.global_ids.get(tracker_id) or f"cam:{self.camera_id}:trk:{tracker_id}"
+                        face_outcome = None
 
-                        should_try_face = (
-                            not has_face
-                            or (now_mono - self.last_snapshot_time.get(tracker_id, 0) > 4.0)
-                        )
-                        if self.analysis and should_try_face and (
-                                now_mono - self.last_snapshot_time.get(tracker_id, 0) > self.face_detection_interval):
-                            self.last_snapshot_time[tracker_id] = now_mono
-                            detected_url, detected_fvec, detected_ok = self._save_face_snapshot(
-                                raw_img, box, tracker_id, global_id=self.global_ids.get(tracker_id), mask=mask
+                        if self.analysis and self.face_processor is not None:
+                            self._offer_face_crop(raw_img, box, tracked.xyxy, tracker_id, track_key, prefer_save=True)
+                            face_outcome = self.face_processor.get_outcome(track_key)
+                            centroid_vec = self.face_processor.get_centroid(track_key)
+                            if centroid_vec is not None:
+                                face_vec = centroid_vec
+                                self.track_face_vectors[tracker_id] = centroid_vec
+                            if face_outcome and face_outcome.best_image_path:
+                                snap_url = face_outcome.best_image_path
+                                has_face = face_outcome.state in (
+                                    "FACE_VALIDATED",
+                                    "PROBABLE_MATCH",
+                                    "CONFIRMED_IDENTITY",
+                                    "PHOTO_CAPTURED",
+                                    "UNIDENTIFIED",
+                                )
+                                self.person_snapshots[tracker_id] = snap_url
+                                if self.global_ids.get(tracker_id):
+                                    self.person_snapshots[self.global_ids[tracker_id]] = snap_url
+                        else:
+                            should_try_face = (
+                                not has_face
+                                or (now_mono - self.last_snapshot_time.get(tracker_id, 0) > 4.0)
                             )
-                            if detected_ok:
-                                snap_url = detected_url
-                                has_face = True
-                            if detected_fvec is not None:
-                                face_vec = detected_fvec
+                            if self.analysis and should_try_face and (
+                                    now_mono - self.last_snapshot_time.get(tracker_id, 0) > self.face_detection_interval):
+                                self.last_snapshot_time[tracker_id] = now_mono
+                                detected_url, detected_fvec, detected_ok = self._save_face_snapshot(
+                                    raw_img, box, tracker_id, global_id=self.global_ids.get(tracker_id), mask=mask
+                                )
+                                if detected_ok:
+                                    snap_url = detected_url
+                                    has_face = True
+                                if detected_fvec is not None:
+                                    face_vec = detected_fvec
 
                         # Só permite criar um NOVO ID se tiver rosto humano real confirmado OU movimento real/portal
                         is_moving_human = (len(dq) >= 4 and displacement >= 0.025) or inside or approaching
@@ -743,15 +822,38 @@ class PortalWorker:
                                     face_vector=face_vec,
                                     has_face=has_face,
                                     allow_new=allow_new_id,
+                                    quality_score=face_outcome.best_quality_score if face_outcome else None,
+                                    biometric_state=face_outcome.state if face_outcome else None,
+                                    face_frames_count=face_outcome.frames_evaluated if face_outcome else None,
                                 )
                                 if identifier:
                                     self.global_ids[tracker_id] = identifier
+                                    if self.face_processor is not None and track_key != identifier:
+                                        self.face_processor.merge_or_alias_track(track_key, identifier)
+                                        track_key = identifier
                                     if current_snap and has_face:
                                         self.person_snapshots[identifier] = current_snap
-                                        self.global_tracker.set_snapshot(identifier, current_snap, has_face=True)
+                                        self.global_tracker.set_snapshot(
+                                            identifier,
+                                            current_snap,
+                                            has_face=True,
+                                            quality_score=face_outcome.best_quality_score if face_outcome else None,
+                                            biometric_state=face_outcome.state if face_outcome else None,
+                                        )
                                 self.last_encoded[tracker_id] = now_mono
 
                         global_id = self.global_ids.get(tracker_id)
+                        if global_id and self.global_tracker is not None and face_outcome is not None:
+                            self.global_tracker.set_biometric_status(
+                                global_id,
+                                biometric_state=face_outcome.state,
+                                quality_score=face_outcome.best_quality_score,
+                                match_score=face_outcome.match_score,
+                                match_threshold=face_outcome.confirm_threshold,
+                                frames_evaluated=face_outcome.frames_evaluated,
+                                authorized_person_id=face_outcome.candidate.person_id if face_outcome.candidate else None,
+                                authorized_name=face_outcome.candidate.full_name if face_outcome.candidate else None,
+                            )
                         if global_id and tracker_id in self.person_snapshots and global_id not in self.person_snapshots:
                             self.person_snapshots[global_id] = self.person_snapshots[tracker_id]
                             if self.global_tracker is not None:
@@ -773,13 +875,24 @@ class PortalWorker:
                                 vec = self.encoder.encode(raw_img, box, mask=mask)
                                 global_id = self.global_tracker.observe(
                                     self.camera_id, tracker_id, vec, position=foot,
-                                    face_vector=face_vec, has_face=has_face, allow_new=True
+                                    face_vector=face_vec, has_face=has_face, allow_new=True,
+                                    quality_score=face_outcome.best_quality_score if face_outcome else None,
+                                    biometric_state=face_outcome.state if face_outcome else None,
+                                    face_frames_count=face_outcome.frames_evaluated if face_outcome else None,
                                 )
                                 if global_id:
                                     self.global_ids[tracker_id] = global_id
-                            snap_crossing, _, ok_face = self._save_face_snapshot(
-                                raw_img, box, tracker_id, global_id=global_id, mask=mask
-                            )
+                                    if self.face_processor is not None and track_key != global_id:
+                                        self.face_processor.merge_or_alias_track(track_key, global_id)
+                                        track_key = global_id
+                            if self.face_processor is not None:
+                                self._offer_face_crop(raw_img, box, tracked.xyxy, tracker_id, global_id or track_key, prefer_save=True)
+                                snap_crossing = self.person_snapshots.get(global_id) or self.person_snapshots.get(tracker_id)
+                                ok_face = bool(snap_crossing)
+                            else:
+                                snap_crossing, _, ok_face = self._save_face_snapshot(
+                                    raw_img, box, tracker_id, global_id=global_id, mask=mask
+                                )
                             accepted = True
                             if self.global_tracker is not None and global_id:
                                 # Mesmo ID global já registrou este sentido (ex.: duas câmeras
@@ -798,10 +911,11 @@ class PortalWorker:
                                 self.entries += 1
                             else:
                                 self.exits += 1
+                            detection_confidence = float(conf) if conf is not None and np.isfinite(conf) else None
                             events_to_publish.append((
                                 tracker_id, event_type, global_id,
                                 (snap_crossing if ok_face else None) or self.person_snapshots.get(global_id) or self.person_snapshots.get(tracker_id),
-                                crossed_at, line.line_id,
+                                crossed_at, line.line_id, detection_confidence,
                             ))
 
                         # "OK" no rótulo: este track já gerou uma passagem.
@@ -835,9 +949,10 @@ class PortalWorker:
                     self.armed = counts["armed"]
                     self.crossed = counts["crossed"]
 
-                for t_id, ev_type, g_id, s_path, crossed_at, line_id in events_to_publish:
+                for t_id, ev_type, g_id, s_path, crossed_at, line_id, detection_confidence in events_to_publish:
                     self._publish_event(t_id, ev_type, g_id, snapshot_path=s_path,
-                                        timestamp=crossed_at, line_id=line_id)
+                                        timestamp=crossed_at, line_id=line_id,
+                                        confidence=detection_confidence)
 
                 # Filtra tracked para desenhar apenas trilhas ativas não-estáticas
                 if self.overlay and len(tracked) > 0 and len(active_ids) > 0:

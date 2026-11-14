@@ -30,7 +30,9 @@ export async function startServer(): Promise<{ base: string; close: () => Promis
 }
 
 export async function resetDatabase() {
-  await prisma.$executeRawUnsafe(`TRUNCATE access_events, occupancy_samples, operator_adjustments,
+  await prisma.$executeRawUnsafe(`TRUNCATE biometric_audit_logs, identity_verifications, face_samples,
+    person_records, biometric_policies, users,
+    access_events, occupancy_samples, operator_adjustments,
     camera_status_logs, counting_lines, monitored_event_cameras, monitored_events, daily_aggregates, cameras
     RESTART IDENTITY CASCADE`);
   await prisma.camera.createMany({
@@ -41,10 +43,16 @@ export async function resetDatabase() {
   });
 }
 
-export async function api(base: string, method: string, path: string, body?: unknown) {
+export async function api(
+  base: string,
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+) {
   const response = await fetch(`${base}${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(extraHeaders || {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();

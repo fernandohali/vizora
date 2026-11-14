@@ -4,6 +4,7 @@ import { config } from './config/index.js';
 import { initWebSocket } from './websocket/socket.js';
 import { prisma } from './services/prisma.js';
 import { startOccupancySampler } from './services/occupancySampler.js';
+import { runBiometricRetentionCleanup } from './services/biometrics.js';
 
 const server = http.createServer(app);
 
@@ -43,6 +44,7 @@ server.listen(config.port, async () => {
           },
           data: { globalId: null },
         });
+        await runBiometricRetentionCleanup();
       } catch (error) {
         console.warn('[UEFlux IA Backend] Falha ao expirar IDs globais:', error);
       }
