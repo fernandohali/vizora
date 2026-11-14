@@ -287,6 +287,12 @@
 .history-table .time-cell{font:12px ui-monospace,monospace;color:#e7edf5}
 .history-table .date-cell{font-size:11px;color:#8291a4}
 .history-table .numeric{text-align:right}
+.detection-score{display:inline-flex;align-items:center;justify-content:flex-end;gap:9px;min-width:86px;font:600 11px ui-monospace,monospace;color:#cbd5e1}
+.detection-score-track{display:inline-block;width:34px;height:5px;overflow:hidden;border-radius:5px;background:#253448}
+.detection-score-track>span{display:block;height:100%;border-radius:inherit;background:#f0a86b}
+.detection-score.medium .detection-score-track>span{background:#e9c46a}
+.detection-score.high .detection-score-track>span{background:#5fd4b1}
+.detection-score-unavailable{font-size:11px;color:#8291a4}
 .history-table .empty{padding:32px;text-align:center;color:#8291a4}
 
 .load-more{display:flex;justify-content:center;margin-top:16px}

@@ -269,9 +269,15 @@ export function CameraWall({ cameras, sidebarCollapsed, eventPeople, occupancyEs
     const rank = new Map(cameraOrder.map((id, index) => [id, index]));
     return visibleCameras
       .map((cam, index) => ({ cam, index }))
-      .sort((a, b) => (rank.get(a.cam.id) ?? 10_000 + a.index) - (rank.get(b.cam.id) ?? 10_000 + b.index))
+      .sort((a, b) => {
+        const enabledA = cameraOptions[a.cam.id]?.enabled ?? a.cam.enabled !== false;
+        const enabledB = cameraOptions[b.cam.id]?.enabled ?? b.cam.enabled !== false;
+        const enabledOrder = Number(enabledB) - Number(enabledA);
+        if (enabledOrder !== 0) return enabledOrder;
+        return (rank.get(a.cam.id) ?? 10_000 + a.index) - (rank.get(b.cam.id) ?? 10_000 + b.index);
+      })
       .map(({ cam }) => cam);
-  }, [visibleCameras, cameraOrder]);
+  }, [visibleCameras, cameraOrder, cameraOptions]);
 
   const applyOrder = (ids: string[]) => {
     setCameraOrder(ids);
