@@ -56,7 +56,6 @@ services:
       UEFLUX_BIOMETRIC_STRICT: "${UEFLUX_BIOMETRIC_STRICT:-}"
     volumes:
       - ./data/snapshots:/app/snapshots
-      - ./backend/dist:/app/dist
     depends_on:
       postgres:
         condition: service_healthy

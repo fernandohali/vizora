@@ -1,8 +1,8 @@
-# UEFlux IA
+# Vizora
 
 **Sistema Inteligente de Contagem e Monitoramento de Acesso de Pessoas — UESB**
 
-O **UEFlux IA** é uma solução de visão computacional e inteligência artificial projetada para monitorar a circulação de pessoas durante eventos e feiras acadêmicas na Universidade Estadual do Sudoeste da Bahia (UESB). O sistema utiliza câmeras IP existentes para realizar a contagem automática de entradas e saídas através do cruzamento de linhas virtuais, sem dependência intrusiva de biometria facial, respeitando os preceitos da LGPD.
+O **Vizora** é uma solução de visão computacional e inteligência artificial projetada para monitorar a circulação de pessoas durante eventos e feiras acadêmicas na Universidade Estadual do Sudoeste da Bahia (UESB). O sistema utiliza câmeras IP existentes para realizar a contagem automática de entradas e saídas através do cruzamento de linhas virtuais, sem dependência intrusiva de biometria facial, respeitando os preceitos da LGPD.
 
 ---
 
@@ -179,7 +179,7 @@ Inicie o serviço local com esse mesmo Python na porta `8001`. Se `ai-service/mo
 
 O framework Ultralytics YOLO é distribuído sob licença **AGPL-3.0** (código aberto com compartilhamento mútuo) ou licença Enterprise comercial.
 - Para **pesquisa acadêmica, desenvolvimento interno na universidade ou projetos open-source mantidos pela UESB**, a licença AGPL-3.0 é perfeitamente aderente.
-- Caso o sistema venha a ser comercializado como software fechado (SaaS proprietário), a arquitetura do UEFlux IA foi construída com desacoplamento: o módulo de detecção pode ser substituído por modelos de licença permissiva como **YOLOv10 (Apache 2.0)** ou **RT-DETR (Apache 2.0)** via exportação ONNX sem impacto no restante da aplicação.
+- Caso o sistema venha a ser comercializado como software fechado (SaaS proprietário), a arquitetura do Vizora foi construída com desacoplamento: o módulo de detecção pode ser substituído por modelos de licença permissiva como **YOLOv10 (Apache 2.0)** ou **RT-DETR (Apache 2.0)** via exportação ONNX sem impacto no restante da aplicação.
 
 ### Perfil RX 7600 com FPS priorizado
 
