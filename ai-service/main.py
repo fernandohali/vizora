@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
@@ -16,6 +16,9 @@ from app.vision.portal_worker import PortalWorker
 from app.vision.presence import presence_total_excluded, summarize_presence
 from app.vision.portal_counter import validate_lines, DEFAULT_ENTRY, DEFAULT_CONFIRM
 from app.vision.global_tracking import tracker_from_env
+from app.vision.face_quality import assess_face_quality
+from app.vision.face_validation import AuthorizedIdentity, ValidationPolicy
+from app.vision.face_worker import AsyncFaceProcessor, FaceProcessedResult
 from app.vision.passage_rules import LineConfig
 from app.services.outbox import Outbox, backend_base_url, default_outbox_path
 from app.services import line_sync
@@ -29,6 +32,126 @@ active_workers: Dict[str, CameraStreamWorker] = {}
 portal_workers: Dict[str, PortalWorker] = {}
 global_tracker = tracker_from_env()
 outbox = Outbox(default_outbox_path())
+_last_ai_sync_state: Dict[str, tuple] = {}
+
+
+def _ai_headers() -> Dict[str, str]:
+    token = os.getenv("UEFLUX_AI_SERVICE_TOKEN", "").strip()
+    return {"X-AI-Service-Token": token} if token else {}
+
+
+def _save_face_crop_to_disk(crop_bgr, camera_id: str, tracker_id: int, box, quality) -> Optional[str]:
+    try:
+        import cv2
+
+        h, w = crop_bgr.shape[:2]
+        x1, y1, x2, y2 = box
+        bw = max(16, x2 - x1)
+        bh = max(18, y2 - y1)
+        pw = max(56, int(bw * 1.8))
+        ph = max(68, int(pw * 1.15))
+        cx = 0.5 * (x1 + x2)
+        cy = 0.5 * (y1 + y2)
+        px1 = max(0, int(cx - pw * 0.5))
+        py1 = max(0, int(cy - ph * 0.44))
+        px2 = min(w, px1 + pw)
+        py2 = min(h, py1 + ph)
+        if px2 - px1 < 32 or py2 - py1 < 36:
+            return None
+        portrait = crop_bgr[py1:py2, px1:px2]
+        snap_dir = Path(os.getenv("SNAPSHOTS_DIR", "/app/data/snapshots"))
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        safe_cam = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(camera_id))
+        filename = f"face_{safe_cam}_t{tracker_id}_{int(time.time() * 1000)}.jpg"
+        target = snap_dir / filename
+        if not cv2.imwrite(str(target), portrait, [cv2.IMWRITE_JPEG_QUALITY, 92]):
+            return None
+        return f"/snapshots/{filename}"
+    except Exception:
+        return None
+
+
+def _on_face_processed(res: FaceProcessedResult) -> None:
+    if os.getenv("AI_NOTIFY_DISABLED") == "1":
+        return
+    try:
+        import requests
+
+        out = res.outcome
+        key = res.track_key
+        sig = (out.state, out.frames_evaluated, bool(res.sample_image_path))
+        if not res.informative and _last_ai_sync_state.get(key) == sig:
+            return
+        _last_ai_sync_state[key] = sig
+        if len(_last_ai_sync_state) > 2000:
+            _last_ai_sync_state.clear()
+
+        person = global_tracker.people.get(res.track_key)
+        base = backend_base_url()
+        payload = {
+            "trackingGlobalId": res.track_key,
+            "displayCode": res.track_key,
+            "proposedState": out.state,
+            "cameraId": res.camera_id,
+            "entered": bool(person.get("entered")) if person else False,
+            "passagesCount": int(person.get("visits", 0)) if person else 0,
+            "bestQualityScore": out.best_quality_score,
+            "bestSnapshotPath": out.best_image_path,
+            "isDuplicateSuspect": bool(person.get("is_duplicate_suspect")) if person else False,
+            "duplicateSuspectGroupId": person.get("duplicate_of") if person else None,
+        }
+        if res.quality is not None and (res.informative or res.sample_image_path):
+            q_dict = res.quality.to_payload()
+            payload["sample"] = {
+                "cameraId": res.camera_id,
+                "trackerId": res.tracker_id,
+                "imagePath": res.sample_image_path,
+                "status": res.sample_status,
+                "qualityScore": q_dict["qualityScore"],
+                "detectionScore": q_dict["detectionScore"],
+                "sharpness": q_dict["sharpness"],
+                "resolutionW": q_dict["resolutionW"],
+                "resolutionH": q_dict["resolutionH"],
+                "brightness": q_dict["brightness"],
+                "contrast": q_dict["contrast"],
+                "headYaw": q_dict["headYaw"],
+                "headPitch": q_dict["headPitch"],
+                "headRoll": q_dict["headRoll"],
+                "occlusionScore": q_dict["occlusionScore"],
+                "visibilityRatio": q_dict["visibilityRatio"],
+                "rejectionReasons": q_dict["rejectionReasons"],
+                "embedding": [round(float(x), 6) for x in res.embedding.tolist()] if res.embedding is not None else None,
+                "embeddingModel": face_processor.engine.recognizer_model if res.embedding is not None else None,
+            }
+        if out.candidate is not None:
+            payload["match"] = {
+                "candidatePersonId": out.candidate.person_id,
+                "candidateTrackingGlobalId": out.candidate.tracking_global_id,
+                "score": out.match_score,
+                "threshold": out.confirm_threshold,
+                "margin": out.margin,
+                "framesEvaluated": out.frames_evaluated,
+                "consistencyScore": out.intra_track_consistency,
+                "ambiguous": out.ambiguous,
+                "evidence": {
+                    "divergent": out.divergent,
+                    "temporalSpanS": out.temporal_span_s,
+                    "runnerUpId": out.runner_up.person_id if out.runner_up else None,
+                    "runnerUpScore": out.runner_up.score if out.runner_up else None,
+                },
+            }
+        requests.post(f"{base}/api/biometrics/ai-sync", json=payload, headers=_ai_headers(), timeout=1.5)
+    except Exception:
+        pass
+
+
+face_processor = AsyncFaceProcessor(
+    max_queue_size=int(os.getenv("UEFLUX_FACE_QUEUE_SIZE", "48")),
+    min_track_interval_s=float(os.getenv("UEFLUX_FACE_SAMPLE_INTERVAL", "0.75")),
+    snapshot_saver=_save_face_crop_to_disk,
+    result_callback=_on_face_processed,
+    start_thread=False,
+)
 PORTAL_SOURCE_ENV = {
     "cam-porta-1": "PORTA_1_RTSP_URL",
     "cam-porta-2": "PORTA_2_RTSP_URL",
@@ -211,17 +334,62 @@ def _make_worker(cam_id: str, source: str, entry_line, confirmation_line, **extr
         analysis=options["analysis"],
         line_config=_line_config_for(cam_id, entry_line, confirmation_line),
         outbox=outbox,
+        face_processor=face_processor,
         **extra,
     )
+
+
+def _reload_authorized_gallery() -> Dict[str, object]:
+    import numpy as np
+    import requests
+
+    try:
+        resp = requests.get(f"{backend_base_url()}/api/biometrics/gallery", headers=_ai_headers(), timeout=2.5)
+        resp.raise_for_status()
+        data = resp.json()
+        policy_raw = data.get("policy") or {}
+        face_processor.set_policy(
+            ValidationPolicy(
+                confirm_threshold=float(policy_raw.get("calibratedConfirmThreshold", 0.42)),
+                probable_threshold=float(policy_raw.get("calibratedProbableThreshold", 0.32)),
+                ambiguity_margin=float(policy_raw.get("calibratedMargin", 0.05)),
+                min_confirm_frames=int(policy_raw.get("minConfirmFrames", 3)),
+                require_legal_basis=bool(policy_raw.get("requireLegalBasis", True)),
+                allow_auto_nominal_id=bool(policy_raw.get("allowAutoNominalId", False)),
+            )
+        )
+        entries = []
+        for item in data.get("gallery") or []:
+            vecs = [np.asarray(v["embedding"], dtype=np.float32) for v in item.get("embeddings") or [] if v.get("embedding")]
+            if not vecs:
+                continue
+            entries.append(
+                AuthorizedIdentity(
+                    person_id=str(item["personId"]),
+                    tracking_global_id=item.get("trackingGlobalId"),
+                    display_code=str(item.get("displayCode") or item["personId"]),
+                    full_name=item.get("fullName"),
+                    legal_basis=str(item.get("legalBasis") or "NONE"),
+                    authorized=True,
+                    embeddings=vecs,
+                )
+            )
+        loaded = face_processor.update_authorized_gallery(entries)
+        return {"loaded": loaded, "ok": True}
+    except Exception as exc:
+        return {"loaded": 0, "ok": False, "error": str(exc)}
 
 
 @app.on_event("startup")
 def start_outbox():
     outbox.start(interval=float(os.getenv("UEFLUX_OUTBOX_INTERVAL", "1.0")))
+    face_processor.start()
+    _reload_authorized_gallery()
 
 
 @app.on_event("shutdown")
 def stop_outbox():
+    face_processor.stop()
     outbox.stop()
 
 
@@ -494,6 +662,8 @@ def get_camera_status(camera_id: str):
 @app.post("/tracking/reset")
 def reset_tracking():
     global_tracker.reset()
+    face_processor.clear_all()
+    _last_ai_sync_state.clear()
     for worker in portal_workers.values():
         with worker.geometry_lock:
             worker.global_ids.clear()
@@ -551,6 +721,7 @@ def tracking_people():
 @app.delete('/tracking/people/{global_id}')
 def remove_tracked_person(global_id: str):
     removed = global_tracker.remove_person(global_id)
+    face_processor.remove_track(global_id)
     for worker in portal_workers.values():
         with worker.geometry_lock:
             to_del = [tid for tid, gid in worker.global_ids.items() if gid == global_id]
@@ -558,6 +729,57 @@ def remove_tracked_person(global_id: str):
                 del worker.global_ids[tid]
             worker.person_snapshots.pop(global_id, None)
     return {'status': 'removed', 'global_id': global_id, 'success': removed}
+
+
+@app.get('/face/metrics')
+def face_metrics():
+    cameras = {}
+    for cid, worker in portal_workers.items():
+        m = worker.metrics()
+        cameras[cid] = {
+            "fps": m.get("fps", 0),
+            "processingMs": m.get("processing_ms", 0),
+            "skippedFrames": m.get("skipped_frames", 0),
+            "peopleVisible": m.get("people_visible", 0),
+            "status": m.get("status"),
+        }
+    return {
+        "faceWorker": face_processor.get_metrics(),
+        "cameras": cameras,
+    }
+
+
+@app.post('/face/reload-gallery')
+def face_reload_gallery():
+    return _reload_authorized_gallery()
+
+
+@app.post('/face/extract-embedding')
+async def face_extract_embedding(file: UploadFile = File(...)):
+    import cv2
+    import numpy as np
+
+    raw = await file.read()
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None:
+        raise HTTPException(400, "Imagem inválida.")
+    dets = face_processor.engine.detect(img, score_threshold=0.50)
+    if not dets:
+        return {"accepted": False, "quality": {"rejection_reasons": ["no_face_detected"]}}
+    best = dets[0]
+    q = assess_face_quality(img, best.box, best.score, best.landmarks)
+    if not q.accepted:
+        return {"accepted": False, "quality": {**q.to_payload(), "rejection_reasons": q.rejection_reasons}}
+    emb = face_processor.engine.extract_embedding(img, best)
+    if emb is None:
+        return {"accepted": False, "quality": {"rejection_reasons": ["embedding_extraction_failed"]}}
+    return {
+        "accepted": True,
+        "quality": {**q.to_payload(), "quality_score": q.quality_score, "rejection_reasons": []},
+        "embedding": [round(float(x), 6) for x in emb.tolist()],
+        "model": face_processor.engine.recognizer_model,
+    }
 
 
 @app.get('/training/status')

@@ -84,6 +84,23 @@ function duration(ms: number) {
 }
 const n = (v: number) => v.toLocaleString('pt-BR');
 
+function DetectionConfidence({ event }: { event: Passage }) {
+  if (event.source === 'MANUAL') return <span className="detection-score-unavailable">Manual</span>;
+  const score = event.confidence;
+  // Registros antigos gravavam o limite configurado (0,20), não a pontuação do modelo.
+  if (score == null || !Number.isFinite(score) || score < 0 || score > 1 || score === 0.2) {
+    return <span className="detection-score-unavailable" title={score === 0.2 ? 'Registro antigo: 20% era o limite configurado, não a confiança da detecção.' : 'Pontuação da detecção não registrada.'}>Não aferida</span>;
+  }
+  const percent = score * 100;
+  const tone = score >= 0.75 ? 'high' : score >= 0.5 ? 'medium' : 'low';
+  return (
+    <span className={`detection-score ${tone}`} title="Pontuação do detector para a pessoa no instante da passagem; não mede a certeza da direção.">
+      <span className="detection-score-track"><span style={{ width: `${percent}%` }} /></span>
+      <span>{percent.toFixed(1)}%</span>
+    </span>
+  );
+}
+
 function query(params: Record<string, string | number | undefined>) {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') q.set(k, String(v));
@@ -371,7 +388,7 @@ export function EventHistory({ cameras }: { cameras: CameraInfo[] }) {
               <th>Localização</th>
               <th>Horário</th>
               <th>Data</th>
-              <th className="numeric">Confiança</th>
+              <th className="numeric" title="Pontuação do detector para a pessoa no instante da passagem; não mede a certeza da direção.">Detecção</th>
             </tr>
           </thead>
           <tbody>
@@ -391,7 +408,7 @@ export function EventHistory({ cameras }: { cameras: CameraInfo[] }) {
                   <td className="cam-loc">{event.camera?.location || '—'}</td>
                   <td className="time-cell">{formatTime(event.timestamp)}</td>
                   <td className="date-cell">{formatDate(event.timestamp)}</td>
-                  <td className="numeric conf-cell">{event.confidence != null ? `${(event.confidence * 100).toFixed(1)}%` : '—'}</td>
+                  <td className="numeric conf-cell"><DetectionConfidence event={event} /></td>
                 </tr>
               ))
             )}
@@ -408,7 +425,7 @@ export function EventHistory({ cameras }: { cameras: CameraInfo[] }) {
       )}
 
       <div className="history-footnote">
-        Tudo vem do banco de dados: o período pode cobrir até 366 dias. A planilha traz resumo, totais por hora e por dia, todas as passagens e as quedas de câmera, sem fotos nem identificação de pessoas.
+        A coluna Detecção mostra a pontuação do modelo para a pessoa, não a certeza da direção. Registros antigos de 20% exibem “Não aferida”, pois guardavam apenas o limite configurado. A planilha traz as passagens e as quedas de câmera, sem fotos nem identificação de pessoas.
       </div>
     </section>
   );

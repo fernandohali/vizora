@@ -239,6 +239,11 @@ eventsRouter.post('/people/:id/photo', upload.single('photo'), async (req, res) 
       data: { snapshotPath },
     });
 
+    await prisma.personRecord.updateMany({
+      where: { OR: [{ id: personId }, { trackingGlobalId: personId }] },
+      data: { bestSnapshotPath: snapshotPath },
+    });
+
     // Não cria passagem quando a pessoa não tem registros: uma foto não é uma entrada.
     return res.json({ success: true, snapshotPath, linkedPassages: updated.count });
   } catch (error: any) {
@@ -307,6 +312,18 @@ eventsRouter.post('/people/:id/mark-false-positive', async (req, res) => {
       where: { globalId: personId, OR: [{ eventId: null }, { event: { status: { not: 'CLOSED' } } }] },
     });
 
+    const personRec = await prisma.personRecord.findFirst({
+      where: { OR: [{ id: personId }, { trackingGlobalId: personId }] },
+    });
+    if (personRec) {
+      const remainingClosed = personRec.trackingGlobalId
+        ? await prisma.accessEvent.count({ where: { globalId: personRec.trackingGlobalId } })
+        : 0;
+      if (remainingClosed === 0) {
+        await prisma.personRecord.delete({ where: { id: personRec.id } });
+      }
+    }
+
     // 5. Notifica o ai-service para purgar a pessoa da memória em tempo real
     try {
       await fetch(`${config.aiServiceUrl}/tracking/people/${encodeURIComponent(personId)}/remove`, {
@@ -332,12 +349,24 @@ eventsRouter.post('/people/:id/mark-false-positive', async (req, res) => {
 eventsRouter.delete('/people/:id', async (req, res) => {
   try {
     const personId = req.params.id;
+    const personRec = await prisma.personRecord.findFirst({
+      where: { OR: [{ id: personId }, { trackingGlobalId: personId }] },
+    });
+    const lookupGlobalId = personRec?.trackingGlobalId || personId;
     // Passagens de eventos encerrados fazem parte do histórico e não são apagadas.
     const deleteResult = await prisma.accessEvent.deleteMany({
-      where: { globalId: personId, OR: [{ eventId: null }, { event: { status: { not: 'CLOSED' } } }] },
+      where: { globalId: lookupGlobalId, OR: [{ eventId: null }, { event: { status: { not: 'CLOSED' } } }] },
     });
+    if (personRec) {
+      const remainingClosed = personRec.trackingGlobalId
+        ? await prisma.accessEvent.count({ where: { globalId: personRec.trackingGlobalId } })
+        : 0;
+      if (remainingClosed === 0) {
+        await prisma.personRecord.delete({ where: { id: personRec.id } });
+      }
+    }
     try {
-      await fetch(`${config.aiServiceUrl}/tracking/people/${encodeURIComponent(personId)}/remove`, {
+      await fetch(`${config.aiServiceUrl}/tracking/people/${encodeURIComponent(lookupGlobalId)}/remove`, {
         method: 'POST',
       });
     } catch {}

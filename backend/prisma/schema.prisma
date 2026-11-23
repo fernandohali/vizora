@@ -238,3 +238,175 @@ model CameraStatusLog {
   @@index([eventId, at])
   @@map("camera_status_logs")
 }
+
+// =============================================================================
+// Validação facial avançada, separação de estados e proteção biométrica (LGPD)
+// =============================================================================
+
+enum PersonBiometricState {
+  PERSON_DETECTED
+  FACE_DETECTED
+  PHOTO_CAPTURED
+  FACE_VALIDATED
+  PROBABLE_MATCH
+  CONFIRMED_IDENTITY
+  UNIDENTIFIED
+}
+
+enum FaceSampleStatus {
+  DETECTED
+  CAPTURED
+  VALIDATED
+  REJECTED
+}
+
+enum LegalBasisType {
+  CONSENT
+  LEGITIMATE_INTEREST
+  SECURITY_ACCESS
+  CONTRACT
+  LEGAL_OBLIGATION
+  NONE
+}
+
+enum VerificationStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+  MERGED
+  KEPT_SEPARATE
+}
+
+model PersonRecord {
+  id                       String               @id @default(cuid())
+  trackingGlobalId         String?              @unique
+  displayCode              String
+  state                    PersonBiometricState @default(PERSON_DETECTED)
+  authorizedForRecognition Boolean              @default(false)
+  legalBasis               LegalBasisType       @default(NONE)
+  processingPurpose        String?
+  consentRecordedAt        DateTime?            @db.Timestamptz(3)
+  consentExpiresAt         DateTime?            @db.Timestamptz(3)
+  retentionUntil           DateTime?            @db.Timestamptz(3)
+  fullName                 String?
+  notes                    String?
+  bestSampleId             String?
+  bestSnapshotPath         String?
+  bestQualityScore         Float?
+  matchedIdentityId        String?
+  matchScore               Float?
+  matchThreshold           Float?
+  lastCameraId             String?
+  lastSeenAt               DateTime             @default(now()) @db.Timestamptz(3)
+  firstSeenAt              DateTime             @default(now()) @db.Timestamptz(3)
+  entered                  Boolean              @default(false)
+  passagesCount            Int                  @default(0)
+  duplicateGroupId         String?
+  isDuplicateSuspect       Boolean              @default(false)
+  createdAt                DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt                DateTime             @updatedAt @db.Timestamptz(3)
+
+  samples                  FaceSample[]
+  verifications            IdentityVerification[] @relation("SubjectVerifications")
+  matchedInVerifications   IdentityVerification[] @relation("CandidateVerifications")
+
+  @@index([state])
+  @@index([authorizedForRecognition])
+  @@index([lastSeenAt])
+  @@index([retentionUntil])
+  @@index([duplicateGroupId])
+  @@map("person_records")
+}
+
+model FaceSample {
+  id               String           @id @default(cuid())
+  personId         String
+  cameraId         String
+  trackerId        Int?
+  capturedAt       DateTime         @default(now()) @db.Timestamptz(3)
+  imagePath        String?
+  status           FaceSampleStatus @default(DETECTED)
+  qualityScore     Float            @default(0)
+  detectionScore   Float            @default(0)
+  sharpness        Float            @default(0)
+  resolutionW      Int              @default(0)
+  resolutionH      Int              @default(0)
+  brightness       Float            @default(0)
+  contrast         Float            @default(0)
+  headYaw          Float            @default(0)
+  headPitch        Float            @default(0)
+  headRoll         Float            @default(0)
+  occlusionScore   Float            @default(0)
+  visibilityRatio  Float            @default(0)
+  rejectionReasons Json?
+  embeddingEnc     String?
+  embeddingModel   String?
+  embeddingDim     Int?
+  isReference      Boolean          @default(false)
+  createdAt        DateTime         @default(now()) @db.Timestamptz(3)
+
+  person           PersonRecord     @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@index([personId, status])
+  @@index([personId, isReference])
+  @@index([capturedAt])
+  @@map("face_samples")
+}
+
+model IdentityVerification {
+  id                  String             @id @default(cuid())
+  personId            String
+  candidatePersonId   String?
+  status              VerificationStatus @default(PENDING)
+  matchScore          Float?
+  calibratedThreshold Float?
+  marginScore         Float?
+  framesEvaluated     Int                @default(0)
+  consistencyScore    Float?
+  evidence            Json
+  reviewedBy          String?
+  reviewedAt          DateTime?          @db.Timestamptz(3)
+  reviewNote          String?
+  createdAt           DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
+
+  person              PersonRecord       @relation("SubjectVerifications", fields: [personId], references: [id], onDelete: Cascade)
+  candidate           PersonRecord?      @relation("CandidateVerifications", fields: [candidatePersonId], references: [id], onDelete: SetNull)
+
+  @@index([status])
+  @@index([personId])
+  @@map("identity_verifications")
+}
+
+model BiometricAuditLog {
+  id             Int      @id @default(autoincrement())
+  at             DateTime @default(now()) @db.Timestamptz(3)
+  actorId        String?
+  actorRole      String?
+  action         String
+  targetPersonId String?
+  legalBasis     String?
+  outcome        String
+  metadata       Json?
+
+  @@index([at])
+  @@index([targetPersonId])
+  @@index([action])
+  @@map("biometric_audit_logs")
+}
+
+model BiometricPolicy {
+  id                          String   @id
+  requireLegalBasis           Boolean  @default(true)
+  allowAutoNominalId          Boolean  @default(false)
+  retentionHoursUnidentified  Int      @default(24)
+  retentionDaysConfirmed      Int      @default(90)
+  auditEnabled                Boolean  @default(true)
+  calibratedConfirmThreshold  Float    @default(0.42)
+  calibratedProbableThreshold Float    @default(0.32)
+  calibratedMargin            Float    @default(0.05)
+  minConfirmFrames            Int      @default(3)
+  updatedAt                   DateTime @updatedAt @db.Timestamptz(3)
+
+  @@map("biometric_policies")
+}
