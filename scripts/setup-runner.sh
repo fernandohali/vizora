@@ -5,12 +5,12 @@
 #
 # Uso (no servidor, como o usuário que executará os deploys):
 #   RUNNER_TOKEN=<token de registro> bash scripts/setup-runner.sh
-# O token vem de: gh api -X POST repos/fernandohali/UEFlux-IA/actions/runners/registration-token --jq .token
+# O token vem de: gh api -X POST repos/fernandohali/vizora/actions/runners/registration-token --jq .token
 # (expira em 1 hora). Depois, para iniciar no boot, rode como root o comando que
 # o script imprimir no final (sudo ./svc.sh install ...).
 set -Eeuo pipefail
 
-repo="${RUNNER_REPO:-fernandohali/UEFlux-IA}"
+repo="${RUNNER_REPO:-fernandohali/vizora}"
 dir="${RUNNER_DIR:-$HOME/actions-runner}"
 labels="${RUNNER_LABELS:-vizora-prod}"
 version="${RUNNER_VERSION:-2.329.0}"

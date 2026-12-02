@@ -32,7 +32,7 @@ jobs:
   deploy:
     name: Atualizar servidor
     needs: ci
-    if: github.repository == 'fernandohali/UEFlux-IA' && github.ref == 'refs/heads/devops'
+    if: github.repository_owner == 'fernandohali' && github.ref == 'refs/heads/devops'
     runs-on: [self-hosted, linux, vizora-prod]
     timeout-minutes: 60
     environment: production

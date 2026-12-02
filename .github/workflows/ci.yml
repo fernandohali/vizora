@@ -42,7 +42,7 @@ jobs:
           docker compose config -q
           docker compose -f docker-compose.yml -f docker-compose.override.example.yml config -q
 
-  secrets:
+  credentials:
     name: Credenciais expostas
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -199,7 +199,7 @@ jobs:
   ci-ok:
     name: CI aprovado
     if: always()
-    needs: [lint, secrets, backend, frontend, ai, images]
+    needs: [lint, credentials, backend, frontend, ai, images]
     runs-on: ubuntu-latest
     steps:
       - name: Todos os jobs obrigatórios passaram

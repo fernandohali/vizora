@@ -100,7 +100,7 @@ O commit anterior de cada deploy aparece em `deploy-log.jsonl` e na mensagem fin
 1. No servidor, como o usuário que fará os deploys, gere o token e instale:
 
    ```bash
-   RUNNER_TOKEN=$(gh api -X POST repos/fernandohali/UEFlux-IA/actions/runners/registration-token --jq .token) bash scripts/setup-runner.sh
+   RUNNER_TOKEN=$(gh api -X POST repos/fernandohali/vizora/actions/runners/registration-token --jq .token) bash scripts/setup-runner.sh
    ```
 
 2. Para iniciar no boot, rode como root o comando que o script imprime (`sudo ./svc.sh install <usuário> && sudo ./svc.sh start`).
