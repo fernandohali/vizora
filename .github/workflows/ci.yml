@@ -169,6 +169,9 @@ jobs:
       - name: Testes
         run: python -m pytest -q tests/test_*.py
       - name: Importação do serviço
+        env:
+          UEFLUX_STATE_DIR: ${{ runner.temp }}/state
+          SNAPSHOTS_DIR: ${{ runner.temp }}/snapshots
         run: python -c "import main"
       - name: Vulnerabilidades das dependências (relatório)
         run: |
