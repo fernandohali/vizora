@@ -122,7 +122,7 @@ jobs:
       - name: Build
         run: npm run build
       - name: Vulnerabilidades (produção, alta ou crítica)
-        run: npm audit --omit=dev --audit-level=high
+        run: bash ../scripts/ci/audit.sh .
 
   frontend:
     name: Frontend (tipos e build)
@@ -142,7 +142,7 @@ jobs:
       - name: Tipagem e build
         run: npm run build
       - name: Vulnerabilidades (produção, alta ou crítica)
-        run: npm audit --omit=dev --audit-level=high
+        run: bash ../scripts/ci/audit.sh .
 
   ai:
     name: Serviço de IA (testes)
