@@ -1,0 +1,12 @@
+# Vulnerabilidades conhecidas e aceitas temporariamente. Um GHSA por linha, com o motivo.
+# Revisar a cada release; remover a linha quando a dependência for atualizada.
+
+# backend: zod < 4.6.6 (consumo de memória com coleções enormes). A correção exige
+# a migração zod 3 -> 4 (mudança incompatível), fora do escopo do DevOps. A API só
+# valida corpos pequenos e internos à rede.
+GHSA-mrhx-c7xc-m3w5
+
+# frontend: ws 8.0-8.22.2 via socket.io-client. O pacote `ws` é de Node.js; o
+# navegador usa o WebSocket nativo, então a falha não é alcançável no bundle.
+# A correção exige rebaixar o socket.io-client.
+GHSA-37g9-w4hg-h9qr

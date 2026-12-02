@@ -1,0 +1,79 @@
+name: Deploy (devops)
+
+# Cada push na branch devops roda o CI completo e, só se ele passar, atualiza o
+# servidor por um runner self-hosted dentro da rede privada. O servidor não
+# precisa aceitar conexões de entrada; o runner só faz conexões de saída.
+#
+# Segurança: este workflow NÃO roda em pull requests nem em forks. O job de
+# deploy só executa na branch devops deste repositório, dentro do environment
+# "production" (restrito à branch devops nas configurações do GitHub).
+on:
+  push:
+    branches: [devops]
+  workflow_dispatch:
+    inputs:
+      simulate_health_failure:
+        description: "Forçar falha de health check para testar o rollback (use só em manutenção)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vizora-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Atualizar servidor
+    needs: ci
+    if: github.repository_owner == 'fernandohali' && github.ref == 'refs/heads/devops'
+    runs-on: [self-hosted, linux, vizora-prod]
+    timeout-minutes: 60
+    environment: production
+    permissions:
+      contents: write
+    env:
+      DEPLOY_PATH: ${{ vars.UEFLUX_DEPLOY_PATH || '/home/sipesquisa/CPDS/UEFlux-IA' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Deploy com backup, health checks e rollback automático
+        env:
+          DEPLOY_ACTOR: ${{ github.actor }}
+          DEPLOY_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          UEFLUX_CI_RESULT: aprovado (run ${{ github.run_id }})
+          UEFLUX_SIMULATE_HEALTH_FAIL: ${{ inputs.simulate_health_failure && '1' || '0' }}
+        run: bash scripts/deploy-remote.sh "$DEPLOY_PATH" devops
+
+      - name: Resumo e notificação
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          log="${UEFLUX_BACKUP_DIR:-$HOME/vizora-deploy-backups}/deploy-log.jsonl"
+          entry="$(tail -n 1 "$log" 2>/dev/null || echo '{}')"
+          result="$(jq -r '.result // "desconhecido"' <<<"$entry")"
+          rolled="$(jq -r '.rolled_back // false' <<<"$entry")"
+          {
+            echo "### Deploy ${SHA:0:7}: ${result}"
+            echo
+            echo '```json'
+            jq . <<<"$entry"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$JOB_STATUS" == "success" ]]; then icon="✅"; else icon="❌"; fi
+          body="$icon Deploy \`${SHA:0:7}\` na produção: **${result}**$([[ "$rolled" == "true" ]] && echo " (rollback automático executado)")
+          Serviços: $(jq -r '.services // ""' <<<"$entry") · Duração: $(jq -r '.seconds // "?"' <<<"$entry")s · [execução]($RUN_URL)"
+          gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/comments" -f body="$body" >/dev/null || true

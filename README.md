@@ -162,7 +162,7 @@ Acessos:
 
 1. Copie `.env.example` para `.env` e preencha câmeras, login do painel e segredos (`openssl rand -hex 32`). O `.env` nunca vai para o Git.
 2. No servidor de produção (GPU NVIDIA, rede do host, túnel Cloudflare e gravação), copie `docker-compose.override.example.yml` para `docker-compose.override.yml` e ajuste os caminhos. O Compose carrega o override automaticamente.
-3. Atualize o servidor com `bash scripts/deploy-remote.sh "$PWD"`: o script faz backup do banco, marca as imagens atuais para rollback e avança para a `origin/main`. Detalhes e rollback em `docs/DEPLOY_AUTOMATICO.md`.
+3. A produção é atualizada por push na branch `devops` (CI, deploy por runner na rede privada, health checks e rollback automático). Para atualizar à mão: `bash scripts/deploy-remote.sh "$PWD" devops`. Detalhes em `docs/DEVOPS.md`.
 
 ### Documentação
 
@@ -175,7 +175,8 @@ Acessos:
 | `docs/TESTE_PORTAL_LIVE.md` | Teste do portal com vídeo ao vivo |
 | `docs/GPU_NVIDIA.md` | Inferência na GPU NVIDIA |
 | `docs/GRAVACAO.md` | Gravação contínua das câmeras |
-| `docs/DEPLOY_AUTOMATICO.md` | Atualização do servidor e rollback |
+| `docs/DEVOPS.md` | CI/CD, branches, runner, rollback e troubleshooting |
+| `docs/DEPLOY_AUTOMATICO.md` | Atualização manual do servidor |
 
 ### Execução local com GPU AMD no Windows
 
