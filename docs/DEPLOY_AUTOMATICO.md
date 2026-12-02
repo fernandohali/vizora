@@ -29,4 +29,27 @@ Cadastre estas **variables**:
 
 O deploy usa `git merge --ff-only`, portanto commits locais ou alteracoes em arquivos rastreados no servidor fazem o job falhar sem sobrescreve-los. O arquivo `.env` ignorado pelo Git e os volumes nomeados do Docker permanecem no servidor. A remocao do bind mount de `backend/dist` no Compose garante que o container backend use o codigo compilado na imagem reconstruida.
 
-Consulte a execucao do job em **Actions** no GitHub; a etapa final informa o commit implantado e o estado dos servicos Compose.
+O script `scripts/deploy-remote.sh` roda o Compose dentro do diretorio do projeto. Assim o `docker-compose.override.yml` de producao (rede do host, GPU, tunel e gravacao) e o `.env` sao carregados como numa execucao manual. Use `docker-compose.override.example.yml` como modelo e defina `COMPOSE_PROFILES=remote` no `.env` para manter o tunel Cloudflare.
+
+Antes de atualizar, o script grava um dump do banco e o commit anterior em `~/vizora-deploy-backups/<data>/` e marca as imagens atuais como `rollback-<commit>`.
+
+Consulte a execucao do job em **Actions** no GitHub; a etapa final informa o commit implantado, o backup e o comando de rollback.
+
+O servidor de producao fica numa rede interna. O job do GitHub so consegue conectar se o SSH estiver acessivel de fora (por exemplo, por um tunel). Enquanto isso nao estiver configurado, rode o script manualmente no servidor.
+
+## Atualizacao manual e rollback
+
+No servidor:
+
+```bash
+bash scripts/deploy-remote.sh "$PWD"
+```
+
+Para voltar ao commit anterior:
+
+```bash
+git switch --detach <commit-anterior>
+docker compose up -d --build
+```
+
+As tabelas novas criadas pelo `prisma db push` sao apenas acrescimos e nao atrapalham o codigo anterior. Para remove-las, use o SQL de reversao da funcionalidade (por exemplo, `backend/prisma/rollback_face_validation.sql`). Para voltar o banco inteiro, restaure o dump com `pg_restore --clean`.

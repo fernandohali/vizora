@@ -131,11 +131,11 @@ Para testar arquivos no contêiner, monte os três vídeos em um volume legível
 
 As três câmeras das portas estão cadastradas como `cam-porta-1`, `cam-porta-2` e `cam-porta-3` (canais 1, 2 e 3 do NVR). O portal permite selecionar uma porta e calibra as linhas separadamente. As fontes RTSP ficam nas variáveis `PORTA_1_RTSP_URL`, `PORTA_2_RTSP_URL` e `PORTA_3_RTSP_URL` do arquivo local `.env`, ignorado pelo Git; o navegador recebe apenas a indicação de que a fonte está configurada. A associação presumida usa os canais 1, 2 e 3 do gravador Intelbras. Confirme os canais e a conectividade antes do uso operacional.
 
-Para reduzir atraso, o portal decodifica continuamente o RTSP e processa sempre o quadro mais recente. A taxa de processamento aparece em **Velocidade** no painel. O contêiner exporta o YOLO11-seg para OpenVINO com entrada de 384 px durante o build; `UEFLUX_PERSON_MODEL` seleciona esse modelo no serviço (utilizando segmentação de instâncias para separar pessoas sobrepostas em filas densas). `UEFLUX_INFERENCE_SIZE` (configurado como `384` no Compose), `UEFLUX_TORCH_THREADS` (padrão `2`) e `UEFLUX_OV_THREADS` (padrão `2`) controlam o custo da inferência. Para mudar a resolução, reexporte o modelo com o mesmo tamanho. Cada câmera precisa de linhas calibradas no vídeo: após reiniciar o serviço, o painel mostra as linhas ativas na IA e avisa quando a calibração guardada no navegador ainda não foi reaplicada.
+Para reduzir atraso, o portal decodifica continuamente o RTSP e processa sempre o quadro mais recente. A taxa de processamento aparece em **Velocidade** no painel. O Compose usa o modelo YOLO26 montado de `ai-service/models` (`UEFLUX_PERSON_MODEL`, padrão `/app/models/yolo26s_openvino_model`); no servidor com GPU NVIDIA a inferência roda em PyTorch CUDA (ver `docs/GPU_NVIDIA.md`). `UEFLUX_INFERENCE_SIZE` (configurado como `384` no Compose), `UEFLUX_TORCH_THREADS` (padrão `2`) e `UEFLUX_OV_THREADS` (padrão `2`) controlam o custo da inferência. Para mudar a resolução, reexporte o modelo com o mesmo tamanho. Cada câmera precisa de linhas calibradas no vídeo: após reiniciar o serviço, o painel mostra as linhas ativas na IA e avisa quando a calibração guardada no navegador ainda não foi reaplicada.
 
 O serviço Python oferece dois modos de contagem: câmeras compatíveis com a linha única existente e o portal com confirmação direcional. O portal aceita RTSP, arquivo de vídeo e URL de transmissão do YouTube. Para o modo confirmado, envie duas linhas e um polígono ROI em coordenadas normalizadas (0 a 1), conforme `config/contador_corredor.example.json`. O mesmo ID precisa cruzar as duas linhas em sequência. Da linha verde para a laranja registra `ENTRY`; no sentido inverso registra `EXIT`. `passages` soma os dois eventos. Um retorno antes da segunda linha não é contado. Os totais exibidos pelo serviço de IA são desta sessão; os eventos ficam gravados no backend.
 
-Com o stack iniciado, abra `http://localhost:8000/docs` e use `POST /portal/start` com o conteúdo de `docs/TESTE_PORTAL_LIVE.md` ou os parâmetros do exemplo de câmera. Substitua a URL de exemplo pela URL pública da live ou pelo RTSP real. Para interromper, use `POST /portal/{camera_id}/stop`. O código usa `yolo11n-seg.pt` por padrão; o Compose seleciona `yolo11n-seg_openvino_model` em OpenVINO para o portal. O rastreamento usa ByteTrack.
+Com o stack iniciado, abra `http://localhost:8000/docs` e use `POST /portal/start` com o conteúdo de `docs/TESTE_PORTAL_LIVE.md` ou os parâmetros do exemplo de câmera. Substitua a URL de exemplo pela URL pública da live ou pelo RTSP real. Para interromper, use `POST /portal/{camera_id}/stop`. Sem `UEFLUX_PERSON_MODEL`, o código usa `yolo11n-seg.pt`; o Compose seleciona o YOLO26 de `ai-service/models`. O rastreamento usa ByteTrack.
 
 YouTube pode interromper ou restringir o fluxo. A geometria incluída é uma aproximação da imagem de referência e deve ser calibrada na transmissão real antes de tratar os totais como medição operacional.
 
@@ -157,6 +157,25 @@ Acessos:
 - **API Backend Node.js:** [http://localhost:4000](http://localhost:4000) (Health: `/health`)
 - **API do Motor de IA Python:** [http://localhost:8000](http://localhost:8000) (Docs: `/docs`)
 - **Streaming WebRTC MediaMTX:** [http://localhost:8889](http://localhost:8889)
+
+### Configuração e produção
+
+1. Copie `.env.example` para `.env` e preencha câmeras, login do painel e segredos (`openssl rand -hex 32`). O `.env` nunca vai para o Git.
+2. No servidor de produção (GPU NVIDIA, rede do host, túnel Cloudflare e gravação), copie `docker-compose.override.example.yml` para `docker-compose.override.yml` e ajuste os caminhos. O Compose carrega o override automaticamente.
+3. Atualize o servidor com `bash scripts/deploy-remote.sh "$PWD"`: o script faz backup do banco, marca as imagens atuais para rollback e avança para a `origin/main`. Detalhes e rollback em `docs/DEPLOY_AUTOMATICO.md`.
+
+### Documentação
+
+| Documento | Assunto |
+| :--- | :--- |
+| `ARCHITECTURE.md` | Arquitetura, privacidade e LGPD |
+| `docs/FASE1_INTEGRIDADE.md` | Integridade da contagem e histórico por evento |
+| `docs/CONTAGEM_PRESENTES.md` | Contagem de pessoas presentes |
+| `docs/EDITOR_LINHAS.md` | Editor das linhas de contagem |
+| `docs/TESTE_PORTAL_LIVE.md` | Teste do portal com vídeo ao vivo |
+| `docs/GPU_NVIDIA.md` | Inferência na GPU NVIDIA |
+| `docs/GRAVACAO.md` | Gravação contínua das câmeras |
+| `docs/DEPLOY_AUTOMATICO.md` | Atualização do servidor e rollback |
 
 ### Execução local com GPU AMD no Windows
 

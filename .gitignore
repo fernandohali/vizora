@@ -41,3 +41,11 @@ Thumbs.db
 
 # Estado local da IA (fila persistente de passagens)
 /data/ai-state/
+
+# Override de produção do Compose (modelo versionado: docker-compose.override.example.yml)
+docker-compose.override.yml
+
+# Cópias temporárias e worktrees locais
+*.bak
+*.bak-*
+.worktrees/

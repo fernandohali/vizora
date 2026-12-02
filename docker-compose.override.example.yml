@@ -1,0 +1,88 @@
+# Modelo do docker-compose.override.yml de PRODUÇÃO (servidor com GPU NVIDIA).
+#
+# Copie para docker-compose.override.yml no servidor e ajuste os caminhos.
+# O arquivo real fica fora do Git (.gitignore). Senhas e tokens vêm do .env,
+# nunca deste arquivo. O Docker Compose carrega o override automaticamente.
+#
+# Por que existe: no servidor de produção a rede bridge entre containers não
+# funciona ("Host is unreachable"). Backend, IA e frontend usam a rede do host e
+# falam com Postgres/MediaMTX pelas portas publicadas em 127.0.0.1.
+#
+# Subir tudo, inclusive o túnel Cloudflare (perfil "remote"):
+#   COMPOSE_PROFILES=remote docker compose up -d
+# ou defina COMPOSE_PROFILES=remote no .env.
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:5432:5432"
+  mediamtx:
+    ports: !override
+      - "127.0.0.1:8554:8554"
+      - "127.0.0.1:8888:8888"
+      - "127.0.0.1:8889:8889"
+      - "127.0.0.1:9997:9997"
+  backend:
+    network_mode: host
+    ports: !reset []
+    environment:
+      # Mesmo usuário/senha do serviço postgres no docker-compose.yml.
+      DATABASE_URL: "postgresql://postgres:postgrespassword@127.0.0.1:5432/ueflux_db?schema=public"
+      AI_SERVICE_URL: "http://127.0.0.1:8000"
+  ai-service:
+    network_mode: host
+    ports: !reset []
+    command: ["uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000"]
+    # GPU NVIDIA pelo runtime nvidia do Docker. Ver docs/GPU_NVIDIA.md.
+    runtime: nvidia
+    environment:
+      NODE_BACKEND_URL: "http://127.0.0.1:4000/api/events"
+      NVIDIA_VISIBLE_DEVICES: "all"
+      NVIDIA_DRIVER_CAPABILITIES: "compute,utility,video"
+      UEFLUX_DEVICE: "auto"
+      # Lado maior máximo do quadro analisado (câmeras 2560x1440 usam 2560).
+      UEFLUX_MAX_FRAME_DIM: "2560"
+      # Inferência em lote: um modelo na GPU para todas as câmeras.
+      UEFLUX_BATCH_INFERENCE: "1"
+      UEFLUX_BATCH_MAX: "4"
+      UEFLUX_BATCH_WAIT_MS: "4"
+      # Contagem de presentes. Ver docs/CONTAGEM_PRESENTES.md.
+      UEFLUX_PRESENCE_CAMERAS: "all"
+  frontend:
+    network_mode: host
+    ports: !reset []
+    command: ["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", "3000"]
+    environment:
+      # Login do painel: valores no .env.
+      UEFLUX_PANEL_USER: "${UEFLUX_PANEL_USER:-}"
+      UEFLUX_PANEL_PASSWORD: "${UEFLUX_PANEL_PASSWORD:-}"
+      UEFLUX_SESSION_SECRET: "${UEFLUX_SESSION_SECRET:-}"
+
+  # Túnel Cloudflare fixo para o domínio público. Credenciais do túnel fora do repositório.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: ueflux_cloudflared
+    profiles: ["remote"]
+    restart: unless-stopped
+    network_mode: host
+    command: ["tunnel", "--config", "/home/nonroot/.cloudflared/config.yml", "run"]
+    volumes:
+      - /CAMINHO/PARA/cloudflared:/home/nonroot/.cloudflared:ro
+    depends_on:
+      - frontend
+
+  # Gravação contínua das câmeras. Ver docs/GRAVACAO.md.
+  recorder:
+    image: ueflux-ia-ai-service
+    container_name: ueflux_recorder
+    restart: unless-stopped
+    network_mode: host
+    entrypoint: ["bash", "/recorder/record.sh"]
+    environment:
+      TZ: America/Bahia
+      RECORD_SEGMENT_SECONDS: "900"
+      RECORD_KEEP_HOURS: "24"
+      RECORD_MIN_FREE_GB: "20"
+    volumes:
+      - ./recorder:/recorder:ro
+      - /CAMINHO/PARA/gravacao/cameras.tsv:/recorder-config/cameras.tsv:ro
+      - /CAMINHO/PARA/gravacoes:/recordings
